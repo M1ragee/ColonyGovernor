@@ -1,40 +1,109 @@
-<window size="308 226" pause="false" lightbox="true">
-    <image source="colonygovernor:textures/gui/governor_bg.png" pos="0 0" size="308 226"/>
+<window size="336 238" pause="false" lightbox="true">
+    <image source="colonygovernor:textures/gui/governor_bg.png" pos="0 0" size="336 238"/>
 
-    <text id="title" pos="10 6" size="288 9" color="black" textalign="MIDDLE_LEFT"/>
-    <text id="governorLabel" pos="10 15" size="288 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+    <!-- Left MineColonies-style bookmark tabs -->
+    <buttonimage id="tabOverview" pos="0 28" size="26 24" source="colonygovernor:textures/gui/tab_active.png" label="" textcolor="black"/>
+    <buttonimage id="tabPlan" pos="0 54" size="26 24" source="colonygovernor:textures/gui/tab_normal.png" label="" textcolor="black"/>
+    <buttonimage id="tabLogistics" pos="0 80" size="26 24" source="colonygovernor:textures/gui/tab_normal.png" label="" textcolor="black"/>
+    <buttonimage id="tabCitizens" pos="0 106" size="26 24" source="colonygovernor:textures/gui/tab_normal.png" label="" textcolor="black"/>
+    <buttonimage id="tabJournal" pos="0 132" size="26 24" source="colonygovernor:textures/gui/tab_normal.png" label="" textcolor="black"/>
 
-    <buttonimage id="modeOff" pos="9 28" size="46 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
-    <buttonimage id="modeAdvise" pos="58 28" size="54 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
-    <buttonimage id="modeAuto" pos="115 28" size="46 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
-    <buttonimage id="approveAll" pos="229 28" size="70 14" source="colonygovernor:textures/gui/btn_green.png" label="" textcolor="white"/>
+    <!-- Header -->
+    <text id="title" pos="36 8" size="288 9" color="black" textalign="MIDDLE_LEFT"/>
+    <text id="governorLabel" pos="36 17" size="288 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
 
-    <text id="summaryLine1" pos="11 45" size="286 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-    <text id="summaryLine2" pos="11 54" size="286 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-    <text id="planLine" pos="11 63" size="286 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-    <text id="feedbackLabel" pos="11 72" size="286 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+    <!-- TAB 0: OVERVIEW -->
+    <view id="viewOverview" pos="34 31" size="294 178">
+        <buttonimage id="modeOff" pos="2 2" size="50 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+        <buttonimage id="modeAdvise" pos="55 2" size="58 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+        <buttonimage id="modeAuto" pos="116 2" size="50 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+        <buttonimage id="notifyModeBtn" pos="208 2" size="84 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
 
-    <text id="proposalsHeader" pos="10 84" size="288 8" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-    <list id="proposalsList" pos="9 93" size="290 68">
-        <box size="100% 32" linewidth="1">
-            <text id="proposalTitle" pos="4 2" size="229 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-            <text id="proposalWho" pos="4 11" size="229 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-            <text id="proposalWhy" pos="4 20" size="229 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-            <buttonimage id="proposalApprove" pos="235 8" size="22 16" source="colonygovernor:textures/gui/btn_small_green.png" label="" textcolor="white"/>
-            <buttonimage id="proposalReject" pos="259 8" size="18 16" source="colonygovernor:textures/gui/btn_small_red.png" label="" textcolor="white"/>
-        </box>
-    </list>
+        <text id="statsLine" pos="2 22" size="290 10" color="black" scale="0.85" textalign="MIDDLE_LEFT"/>
+        <text id="summaryLine1" pos="2 35" size="290 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <text id="summaryLine2" pos="2 47" size="290 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <text id="planLine" pos="2 62" size="290 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <text id="blockerLine" pos="2 74" size="290 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <text id="feedbackLabel" pos="2 90" size="290 12" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
 
-    <text id="logHeader" pos="10 164" size="288 8" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-    <list id="logList" pos="9 173" size="290 30">
-        <box size="100% 10" linewidth="0">
-            <text id="logText" pos="3 0" size="280 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
-        </box>
-    </list>
+        <buttonimage id="hireGov" pos="2 156" size="68 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+        <buttonimage id="fireGov" pos="74 156" size="68 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+    </view>
 
-    <buttonimage id="runCycle" pos="9 206" size="64 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
-    <buttonimage id="hireGov" pos="76 206" size="48 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
-    <buttonimage id="fireGov" pos="127 206" size="48 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
-    <buttonimage id="refresh" pos="178 206" size="56 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
-    <buttonimage id="closeWin" pos="237 206" size="62 14" source="colonygovernor:textures/gui/btn_red.png" label="" textcolor="white"/>
+    <!-- TAB 1: PLAN & PROPOSALS -->
+    <view id="viewPlan" pos="34 31" size="294 178">
+        <text id="planGoalsHeader" pos="2 2" size="290 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <list id="planGoalsList" pos="2 12" size="290 54">
+            <box size="100% 11" linewidth="0">
+                <text id="planGoalText" pos="3 0" size="280 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+            </box>
+        </list>
+
+        <text id="proposalsHeader" pos="2 70" size="210 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <buttonimage id="approveAll" pos="220 68" size="72 13" source="colonygovernor:textures/gui/btn_green.png" label="" textcolor="white"/>
+        <list id="proposalsList" pos="2 83" size="290 92">
+            <box size="100% 32" linewidth="1">
+                <text id="proposalTitle" pos="4 2" size="226 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+                <text id="proposalWho" pos="4 11" size="226 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+                <text id="proposalWhy" pos="4 20" size="226 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+                <buttonimage id="proposalApprove" pos="233 8" size="22 16" source="colonygovernor:textures/gui/btn_small_green.png" label="" textcolor="white"/>
+                <buttonimage id="proposalReject" pos="257 8" size="18 16" source="colonygovernor:textures/gui/btn_small_red.png" label="" textcolor="white"/>
+            </box>
+        </list>
+    </view>
+
+    <!-- TAB 2: STOCKS & LOGISTICS -->
+    <view id="viewLogistics" pos="34 31" size="294 178">
+        <text id="stocksHeader" pos="2 2" size="290 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <list id="stocksList" pos="2 13" size="290 60">
+            <box size="100% 11" linewidth="0">
+                <text id="stockText" pos="3 0" size="280 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+            </box>
+        </list>
+
+        <text id="blockersListHeader" pos="2 77" size="290 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <list id="blockersList" pos="2 88" size="290 86">
+            <box size="100% 12" linewidth="0">
+                <text id="blockerText" pos="3 0" size="280 11" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+            </box>
+        </list>
+    </view>
+
+    <!-- TAB 3: CITIZENS & PASSIVE COACHING -->
+    <view id="viewCitizens" pos="34 31" size="294 178">
+        <text id="housingLine" pos="2 3" size="290 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <buttonimage id="coachingToggle" pos="2 16" size="96 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+
+        <text id="coachedHeader" pos="2 35" size="290 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <list id="coachedList" pos="2 46" size="290 128">
+            <box size="100% 12" linewidth="0">
+                <text id="coachedText" pos="3 0" size="280 11" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+            </box>
+        </list>
+    </view>
+
+    <!-- TAB 4: JOURNAL & MESSAGES -->
+    <view id="viewJournal" pos="34 31" size="294 178">
+        <text id="inboxHeader" pos="2 3" size="170 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <buttonimage id="markReadBtn" pos="176 1" size="60 13" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+        <buttonimage id="clearInboxBtn" pos="240 1" size="52 13" source="colonygovernor:textures/gui/btn_red.png" label="" textcolor="white"/>
+
+        <list id="inboxList" pos="2 16" size="290 74">
+            <box size="100% 11" linewidth="0">
+                <text id="inboxText" pos="3 0" size="280 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+            </box>
+        </list>
+
+        <text id="logHeader" pos="2 94" size="290 9" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+        <list id="logList" pos="2 105" size="290 70">
+            <box size="100% 11" linewidth="0">
+                <text id="logText" pos="3 0" size="280 10" color="black" scale="0.8" textalign="MIDDLE_LEFT"/>
+            </box>
+        </list>
+    </view>
+
+    <!-- Footer bar -->
+    <buttonimage id="runCycle" pos="36 216" size="76 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+    <buttonimage id="refresh" pos="178 216" size="68 14" source="colonygovernor:textures/gui/btn_normal.png" label="" textcolor="white"/>
+    <buttonimage id="closeWin" pos="252 216" size="72 14" source="colonygovernor:textures/gui/btn_red.png" label="" textcolor="white"/>
 </window>

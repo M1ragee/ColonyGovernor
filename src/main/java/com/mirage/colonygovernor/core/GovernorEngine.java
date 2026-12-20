@@ -13,13 +13,14 @@ import net.minecraft.network.chat.MutableComponent;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Boucle observer -> decider -> agir, avec les trois niveaux d'autonomie. */
+/** Boucle observer -> decider -> agir, avec coaching passif permanent et notifications anti-spam. */
 public final class GovernorEngine {
 
     /** Pour ajouter une fonction au Gouverneur : creer une GovernorPolicy et l'ajouter ici. */
     private static final List<GovernorPolicy> POLICIES = List.of(
             new WorkforcePolicy(),
-            new ConstructionPolicy()
+            new ConstructionPolicy(),
+            new HousingPolicy()
     );
 
     private record PlannedAction(GovernorAction action, boolean adviseOnly) {
@@ -45,6 +46,9 @@ public final class GovernorEngine {
 
         GovernorManager.syncNativeHiring(colony);
 
+        GovernorProfile profile = GovernorProfile.fromColony(colony);
+        PassiveCoachingManager.applyPassiveCoaching(colony, profile);
+
         ColonyState state = ColonyFacade.snapshot(colony);
         List<PlannedAction> planned = new ArrayList<>();
         for (GovernorPolicy policy : POLICIES) {
@@ -59,7 +63,7 @@ public final class GovernorEngine {
         }
         planned.sort((a, b) -> Integer.compare(b.action().priority(), a.action().priority()));
 
-        int budget = GovernorConfig.SERVER.maxActionsPerCycle.get();
+        int budget = profile.actionBudget();
         int changes = 0;
         for (PlannedAction item : planned) {
             if (budget <= 0) {
@@ -83,6 +87,7 @@ public final class GovernorEngine {
         try {
             int changes = action.executor().execute(colony);
             if (changes > 0) {
+                ColonyFacade.rewardGovernorXp(colony, 2.5 * changes);
                 runtime.log(now, kind, action.description());
             } else if (kind == LogKind.APPROVED) {
                 runtime.log(now, LogKind.EXPIRED, action.description());
@@ -110,9 +115,11 @@ public final class GovernorEngine {
         MutableComponent rejectButton = Component.translatable("com.colonygovernor.msg.reject_button")
                 .withStyle(style -> style.withClickEvent(
                         new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/governor reject " + proposal.id())));
-        ColonyFacade.notifyOfficers(colony, Component.translatable(
+        Component msg = Component.translatable(
                 "com.colonygovernor.msg.proposal", colony.getName(), proposal.id(), action.description()
-        ).append(" ").append(approveButton).append(" ").append(rejectButton));
+        ).append(" ").append(approveButton).append(" ").append(rejectButton);
+
+        NotificationInbox.push(colony, "proposal:" + action.policyId() + ":" + action.dedupKey(), msg);
         return true;
     }
 

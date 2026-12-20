@@ -2,8 +2,11 @@ package com.mirage.colonygovernor.core;
 
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
+import com.minecolonies.api.colony.workorders.IServerWorkOrder;
 import com.minecolonies.api.colony.workorders.IWorkOrder;
+import com.mirage.colonygovernor.ColonyGovernorMod;
 import com.mirage.colonygovernor.GovernorConfig;
+import com.mirage.colonygovernor.core.ColonyFacade.FreeBuilder;
 import com.mirage.colonygovernor.plan.ColonyPlan;
 import com.mirage.colonygovernor.plan.ColonyPlanEvaluator;
 import com.mirage.colonygovernor.plan.ColonyPlanManager;
@@ -11,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -18,21 +22,17 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Politique de construction (mode ADVISE uniquement en v0.5-B) :
- * 1. Propose de lancer la construction/amelioration des batiments requis par l'etape active du ColonyPlan.
- * 2. Propose aussi de construire toute autre hutte posee au niveau 0 sans ordre de construction.
- * 3. Propose de remonter la priorite des ordres de construction (IWorkOrder) non reclames selon le ColonyPlan.
+ * Politique de construction (v0.6 : ADVISE propose, AUTO execute automatiquement) :
+ * 1. Lance la construction/amelioration des batiments requis par l'etape active du ColonyPlan.
+ * 2. Lance la construction de toute autre hutte posee au niveau 0 sans ordre de construction.
+ * 3. Remonte la priorite des ordres de construction (IWorkOrder) non reclames selon le ColonyPlan.
+ * 4. Assigne les Builders libres (hors mode manuel) aux ordres de construction non reclames prioritaires.
  */
 public class ConstructionPolicy implements GovernorPolicy {
 
     @Override
     public String id() {
         return "construction";
-    }
-
-    @Override
-    public boolean adviseOnly() {
-        return true;
     }
 
     @Override
@@ -43,9 +43,14 @@ public class ConstructionPolicy implements GovernorPolicy {
         Set<BlockPos> proposedPositions = new HashSet<>();
         List<GovernorAction> actions = new ArrayList<>();
 
-        evaluateStageUpgrades(colony, planConfig, progress, maxBuilderLevel, proposedPositions, actions);
-        evaluateUnbuiltBuildings(colony, planConfig, maxBuilderLevel, proposedPositions, actions);
-        evaluateWorkOrderPriorities(colony, planConfig, progress, actions);
+        runSafe("stageUpgrades", () ->
+                evaluateStageUpgrades(colony, planConfig, progress, maxBuilderLevel, proposedPositions, actions));
+        runSafe("unbuiltBuildings", () ->
+                evaluateUnbuiltBuildings(colony, planConfig, maxBuilderLevel, proposedPositions, actions));
+        runSafe("workOrderPriorities", () ->
+                evaluateWorkOrderPriorities(colony, planConfig, progress, actions));
+        runSafe("builderAssignments", () ->
+                evaluateBuilderAssignments(colony, planConfig, progress, actions));
 
         return actions;
     }
@@ -87,12 +92,14 @@ public class ConstructionPolicy implements GovernorPolicy {
 
                 int currentLevel = Math.max(0, building.getBuildingLevel());
                 int nextLevel = currentLevel + 1;
-                if (!canBuildLevel(building, nextLevel, maxBuilderLevel)) {
+                GovernorProfile profile = GovernorProfile.fromColony(colony);
+                if (!canBuildLevel(building, nextLevel, maxBuilderLevel)
+                        || !StockTracker.hasMinimumStockForBuild(colony, building, nextLevel, profile)) {
                     continue;
                 }
 
                 proposedPositions.add(pos);
-                Component buildingName = displayNameOf(building);
+                Component buildingName = ColonyFacade.buildingDisplayName(building);
                 int priority = planConfig.priorityForBuilding(schematic) + 20;
 
                 Component title = Component.translatable(
@@ -124,7 +131,7 @@ public class ConstructionPolicy implements GovernorPolicy {
         }
     }
 
-    /** Propose de construire toute autre hutte posee au niveau 0 dans la colonie qui n'a pas encore de WorkOrder. */
+    /** Propose/lance la construction de toute autre hutte posee au niveau 0 sans WorkOrder. */
     private void evaluateUnbuiltBuildings(IColony colony, ColonyPlan planConfig,
                                           int maxBuilderLevel,
                                           Set<BlockPos> proposedPositions,
@@ -144,13 +151,15 @@ public class ConstructionPolicy implements GovernorPolicy {
             if (ColonyFacade.hasWorkOrderFor(colony, pos)) {
                 continue;
             }
-            if (!canBuildLevel(building, 1, maxBuilderLevel)) {
+            GovernorProfile profile = GovernorProfile.fromColony(colony);
+            if (!canBuildLevel(building, 1, maxBuilderLevel)
+                    || !StockTracker.hasMinimumStockForBuild(colony, building, 1, profile)) {
                 continue;
             }
 
             proposedPositions.add(pos);
             String schematic = building.getSchematicName();
-            Component buildingName = displayNameOf(building);
+            Component buildingName = ColonyFacade.buildingDisplayName(building);
             int priority = planConfig.priorityForBuilding(schematic);
 
             Component title = Component.translatable(
@@ -205,7 +214,7 @@ public class ConstructionPolicy implements GovernorPolicy {
 
             if (targetPriority > currentPriority) {
                 int workOrderId = wo.getID();
-                Component buildingName = displayNameOf(building);
+                Component buildingName = ColonyFacade.buildingDisplayName(building);
 
                 Component title = Component.translatable(
                         "com.colonygovernor.policy.workorder_title",
@@ -234,6 +243,100 @@ public class ConstructionPolicy implements GovernorPolicy {
                         targetColony -> ColonyFacade.setWorkOrderPriority(targetColony, workOrderId, targetPriority)
                 ));
             }
+        }
+    }
+
+    /** Assigne chaque Builder libre (hors mode manuel) au WorkOrder non reclame le plus prioritaire compatible. */
+    private void evaluateBuilderAssignments(IColony colony, ColonyPlan planConfig,
+                                            ColonyPlanEvaluator.PlanProgress progress,
+                                            List<GovernorAction> actions) {
+        List<FreeBuilder> freeBuilders = new ArrayList<>(ColonyFacade.findFreeBuilders(colony));
+        if (freeBuilders.isEmpty()) {
+            return;
+        }
+
+        Map<BlockPos, IBuilding> buildings = colony.getServerBuildingManager().getBuildings();
+        Set<String> activeKeys = progress.activeStageBuildingKeys();
+
+        List<IServerWorkOrder> unclaimed = new ArrayList<>();
+        for (IServerWorkOrder wo : ColonyFacade.workOrders(colony)) {
+            if (wo != null && !wo.isClaimed() && wo.getLocation() != null) {
+                unclaimed.add(wo);
+            }
+        }
+        if (unclaimed.isEmpty()) {
+            return;
+        }
+
+        unclaimed.sort(Comparator.comparingInt((IServerWorkOrder wo) -> {
+            IBuilding b = buildings.get(wo.getLocation());
+            String schematic = b != null ? b.getSchematicName() : null;
+            return computeWorkOrderPriority(planConfig, activeKeys, schematic) * 10 + wo.getPriority();
+        }).reversed());
+
+        for (IServerWorkOrder wo : unclaimed) {
+            if (freeBuilders.isEmpty()) {
+                break;
+            }
+            FreeBuilder chosen = null;
+            for (FreeBuilder candidate : freeBuilders) {
+                if (ColonyFacade.canBuilderHandle(colony, candidate.building(), wo)) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                continue;
+            }
+            freeBuilders.remove(chosen);
+
+            BlockPos pos = wo.getLocation();
+            IBuilding targetBuilding = buildings.get(pos);
+            Component targetName = targetBuilding != null
+                    ? ColonyFacade.buildingDisplayName(targetBuilding)
+                    : wo.getDisplayName();
+            int workOrderId = wo.getID();
+            BlockPos builderPos = chosen.pos();
+
+            Component title = Component.translatable(
+                    "com.colonygovernor.policy.assign_builder_title",
+                    targetName, pos.getX(), pos.getY(), pos.getZ()
+            );
+            Component target = Component.translatable(
+                    "com.colonygovernor.policy.assign_builder_target",
+                    chosen.displayName(), chosen.level()
+            );
+            Component reason = Component.translatable(
+                    "com.colonygovernor.policy.assign_builder_why",
+                    wo.getPriority()
+            );
+            Component summary = Component.translatable(
+                    "com.colonygovernor.policy.assign_builder_summary",
+                    chosen.displayName(), chosen.level(), targetName
+            );
+
+            int actionPriority = targetBuilding != null
+                    ? planConfig.priorityForBuilding(targetBuilding.getSchematicName()) + 10
+                    : 60;
+
+            actions.add(new GovernorAction(
+                    id(),
+                    "assign_builder:" + workOrderId + ":" + builderPos.asLong(),
+                    summary,
+                    title,
+                    target,
+                    reason,
+                    actionPriority,
+                    targetColony -> ColonyFacade.assignBuilderToWorkOrder(targetColony, workOrderId, builderPos)
+            ));
+        }
+    }
+
+    private static void runSafe(String step, Runnable runnable) {
+        try {
+            runnable.run();
+        } catch (RuntimeException e) {
+            ColonyGovernorMod.LOGGER.error("[Colony Governor] ConstructionPolicy step '{}' failed", step, e);
         }
     }
 
@@ -272,14 +375,5 @@ public class ConstructionPolicy implements GovernorPolicy {
         if (base >= 70) return 6;
         if (base >= 60) return 4;
         return 2;
-    }
-
-    private static Component displayNameOf(IBuilding building) {
-        String rawName = building.getBuildingDisplayName();
-        if (rawName != null && !rawName.isBlank()) {
-            return Component.translatable(rawName);
-        }
-        String schematic = building.getSchematicName();
-        return Component.literal(schematic != null ? schematic : "?");
     }
 }

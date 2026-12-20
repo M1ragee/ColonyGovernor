@@ -34,7 +34,7 @@ public class ColonyGovernorMod {
         MinecraftForge.EVENT_BUS.register(new GovernorCommands());
         MinecraftForge.EVENT_BUS.register(serverTicker);
 
-        LOGGER.info("Colony Governor v0.5-B loaded successfully.");
+        LOGGER.info("Colony Governor v0.8 loaded successfully.");
     }
 
     private void onCommonSetup(final FMLCommonSetupEvent event) {
@@ -53,6 +53,8 @@ public class ColonyGovernorMod {
     @SubscribeEvent
     public void onServerStopped(ServerStoppedEvent event) {
         GovernorRuntime.clear();
+        com.mirage.colonygovernor.core.NotificationInbox.resetAll();
+        com.mirage.colonygovernor.core.PassiveCoachingManager.resetAll();
         serverTicker.reset();
     }
 }

@@ -12,7 +12,7 @@ import java.util.Optional;
 
 /** Canal reseau propre a ColonyGovernor (independant du canal MineColonies). */
 public final class GovernorNetwork {
-    private static final String PROTOCOL_VERSION = "4";
+    private static final String PROTOCOL_VERSION = "7";
     private static SimpleChannel channel;
 
     private GovernorNetwork() {
@@ -68,6 +68,14 @@ public final class GovernorNetwork {
                 RequestOpenColonyPacket::encode,
                 RequestOpenColonyPacket::decode,
                 RequestOpenColonyPacket::handle,
+                Optional.of(NetworkDirection.PLAY_TO_SERVER)
+        );
+        channel.registerMessage(
+                id++,
+                GovernorSettingsPacket.class,
+                GovernorSettingsPacket::encode,
+                GovernorSettingsPacket::decode,
+                GovernorSettingsPacket::handle,
                 Optional.of(NetworkDirection.PLAY_TO_SERVER)
         );
     }

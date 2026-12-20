@@ -23,16 +23,16 @@ ce fichier prime : tout y est vérifié sur le jar fourni.
 | `GovernorManager` | Lecture/écriture de l'état de la colonie : niveau, chômeurs, postes vacants, affectation |
 | `GovernorSavedData` | Sauvegarde par colonie (clé `dimension#id`) : niveau d'autonomie, embauche native coupée |
 | `GovernorConfig` | Config serveur (`defaultAutonomy`, `maxActionsPerCycle`, `proposalLifetimeSeconds`, `maxPendingProposals`, `takeOverNativeHiring`, `excludedBuildings`) |
-| `GovernorCommands` | `/governor mode|status|run|proposals|approve|reject|log|toggle|hire|fire` |
+| `GovernorCommands` | `/governor mode|status|plan|blockers|stock|housing|run|proposals|approve|reject|log|toggle|hire|fire` |
 | `mixin/TownHallWindowMixin` | Bouton sur `WindowMainPage` (capture `BuildingTownHall.View` dans `<init>`, `require = 0`) ouvrant `WindowGovernor` |
-| `network/GovernorNetwork`, `RequestStatePacket`, `StateResponsePacket`, `GovernorActionPacket`, `OpenGovernorPacket`, `RequestOpenColonyPacket` | Canal `SimpleChannel` dédié (`colonygovernor:main`, protocole `4`) ; colonie ciblée par `dimension` + `id`, permissions revérifiées serveur |
+| `network/GovernorNetwork`, `RequestStatePacket`, `StateResponsePacket`, `GovernorActionPacket`, `GovernorSettingsPacket`, `OpenGovernorPacket`, `RequestOpenColonyPacket` | Canal `SimpleChannel` dédié (`colonygovernor:main`, protocole `7`) ; colonie ciblée par `dimension` + `id`, permissions revérifiées serveur |
 | `plan/ColonyPlan`, `plan/ColonyPlanManager`, `plan/ColonyPlanEvaluator` | Plan de colonie JSON de datapack (`data/colonygovernor/plans/default.json`), priorités de recrutement et suivi d'étapes |
 | `ModGovernorItems`, `item/GovernorLedgerItem` | Item « Registre du Gouverneur » (onglet créatif, recette, liaison NBT dimension+id, ouverture à distance) |
 | `client/WindowGovernor`, `client/ClientGovernorBridge`, `client/ClientGovernorEvents` | Fenêtre BlockUI, pont client isolé (mémoire de dernière colonie), `KeyMapping` (`G` par défaut) et nettoyage à la déconnexion |
 | `core/GovernorEngine` | Boucle observer → décider → agir (`runCycle`, `approve`, `reject`) |
 | `core/GovernorPolicy`, `GovernorAction` | Une politique **lit** l'état et renvoie des actions (avec `detailTitle`/`detailTarget`/`detailReason` pour les cartes UI) ; elle ne modifie rien dans `evaluate()` |
 | `core/WorkforcePolicy` | Politique d'embauche : affecter les chômeurs aux postes vacants selon les priorités du `ColonyPlan` |
-| `core/ConstructionPolicy` | Politique de construction (mode ADVISE) : propose de lancer les chantiers requis par l'étape active et de remonter la priorité des `IWorkOrder` |
+| `core/ConstructionPolicy` | Politique de construction (ADVISE & AUTO) : lance les chantiers (y compris sans joueur via `WorkOrderBuilding.create`), priorise les `IWorkOrder` et assigne les Builders libres |
 | `core/ColonyState`, `ColonyRuntime`, `GovernorRuntime` | Instantané de la colonie ; propositions et journal (transitoires, non sauvegardés) |
 | `core/ColonyFacade` | **Seul point d'accès** à MineColonies pour état, permissions, messages, embauche native |
 | `core/AutonomyLevel` | OFF / ADVISE / AUTO |
@@ -69,6 +69,14 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   `isClaimed`, `getClaimedBy/setClaimedBy(BlockPos)`, `getTargetLevel`, `getWorkOrderType`), `IBuilding.isBuilt()`,
   `requestUpgrade(Player, BlockPos)` (**exige un joueur**), `requestRepair(BlockPos)`.
 - `IRegisteredStructureManager` : `addNewBuilding`, `canPlaceAt(Block, BlockPos, Player)`.
+- Vérifié au `javap` (MineColonies 1.1.1323 — v0.6) :
+  - `WorkOrderBuilding.create(WorkOrderType, IBuilding)` permet de créer un `IServerWorkOrder` sans joueur ; `IWorkManager.addWorkOrder(IServerWorkOrder, boolean)` l'enregistre ; `WorkOrderBuilding.canBuild(IBuilding)` vérifie niveau et distance d'un Builder.
+  - `BuildingBuilder.getManualMode()` indique si le Builder est en mode manuel (à respecter).
+  - `IBuilding.canBeBuiltByBuilder(int)`, `isPendingConstruction()`, `getHandlers()` (`List<IItemHandler>`), `getOpenRequestsByRequestableType()` (`Map<TypeToken<?>, Collection<IToken<?>>>`).
+  - `IRequestManager.getRequestForToken(IToken<?>)`, `getResolverForRequest(IToken<?>)`, `getPlayerResolver()`, `getRetryingRequestResolver()` ; `IRequest.getShortDisplayString()`.
+- Vérifié au `javap` (MineColonies 1.1.1323 — v0.7) :
+  - `ICitizenData.getHomeBuilding()`, `setHomeBuilding(IBuilding)`, `getWorkBuilding()`, `getEntity()`, `getCitizenSkillHandler()`.
+  - `AbstractEntityCitizen.getCitizenExperienceHandler()` ; `LivingBuildingModule` (`IAssignsCitizen`) pour la capacité et l'affectation des logements.
 
 **Interface**
 - Les fenêtres de l'hôtel de ville (`AbstractWindowTownHall`) **n'affichent pas** les pages de modules ; seule `WindowStatsPage` lit `getModuleViews`.
@@ -281,3 +289,53 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   2. `WorkforcePolicy.computePriority` utilisait encore `lower.contains(key)` au lieu de `ColonyPlan.matchesBuilding`, cassant le bonus `+15` pour les clés à alias (`forester|lumberjack`, etc.).
   3. `ColonyFacade.findBuilderForUpgrade` pouvait renvoyer une Builder's Hut de niveau insuffisant pour un upgrade L2+, et `ConstructionPolicy` ne vérifiait pas `highestBuilderLevel` avant de proposer.
   Fichiers modifiés : `core/ConstructionPolicy.java`, `core/ColonyFacade.java`, `core/WorkforcePolicy.java`, `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-20 (Gemini) : v0.6 « Autonomie » (chantiers autonomes sans joueur, assignation de Builder libre, suivi des requêtes bloquées et stocks d'entrepôt).
+  Signatures vérifiées via `javap` utilisateur sur `minecolonies-1.20.1-1.1.1323-snapshot.jar`.
+  Fichiers modifiés :
+  - `core/ColonyFacade.java` :
+    - `requestBuildingUpgrade()` crée désormais le chantier même sans officier en ligne via `WorkOrderBuilding.create(WorkOrderType, IBuilding)` + `IWorkManager.addWorkOrder(wo, false)`.
+    - `findFreeBuilders()` (filtre `BuildingBuilder`, `isBuilt()`, `!getManualMode()`, travailleur assigné, non occupé par un `IWorkOrder` réclamé) + `assignBuilderToWorkOrder(colony, workOrderId, builderPos)` via `wo.setClaimedBy(builderPos)` et `setDirty(true)`.
+    - `inspectBlockers(colony, limit)` via `getOpenRequestsByRequestableType()` + `IRequestManager.getPlayerResolver()` / `getRetryingRequestResolver()`.
+    - `inspectWarehouses(colony)` via `getWareHouses()` + `IBuilding.getHandlers()`.
+  - `core/ConstructionPolicy.java` :
+    - `adviseOnly()` passé à `false` : en `AUTO`, lance les constructions/améliorations, priorise les `IWorkOrder` et assigne les Builders libres ; en `ADVISE`, continue de tout proposer.
+    - Utilise `building.canBeBuiltByBuilder(maxBuilderLevel)` et `!building.isPendingConstruction()`.
+    - Nouvelle sous-évaluation `evaluateBuilderAssignments()` qui associe un Builder libre au `IWorkOrder` non réclamé le plus prioritaire compatible (`wob.canBuild(builder)`).
+  - `network/GovernorNetwork.java` (protocole `"5"`), `network/StateResponsePacket.java` (ajout `blockedRequestsCount`, `firstBlockerBuilding`, `firstBlockerItem`, `warehouseCount`, `warehouseItems`).
+  - `client/WindowGovernor.java`, `assets/colonygovernor/gui/window_governor.xml` (`308×235`, ajout `blockerLine`), `assets/colonygovernor/textures/gui/governor_bg.png`.
+  - `GovernorCommands.java` (ajout `/governor blockers`), `ColonyGovernorMod.java` (log `v0.6`), `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini.
+  - Constantes enum `WorkOrderType.BUILD` / `WorkOrderType.UPGRADE` et comportement runtime de `WorkOrderBuilding.create` + `addWorkOrder(wo, false)` sans officier en ligne à confirmer en jeu.
+  - Effet en jeu de `wo.setClaimedBy(builderPos)` sur la prise en charge effective par l'IA du Builder à observer.
+- 2026-12-20 (Gemini) : correctif v0.6.1 (retrait de `isPendingConstruction()` et `canBeBuiltByBuilder()` qui bloquaient les propositions/lancements de construction).
+  Bug utilisateur : après la fin de la Forester's Hut, plusieurs bâtiments L0 posés (dont la Miner's Hut de l'étape active) n'étaient ni proposés ni lancés en construction.
+  Cause : l'ajout en v0.6 de `building.isPendingConstruction()` dans `ConstructionPolicy` et `ColonyFacade.requestBuildingUpgrade` (et de `canBeBuiltByBuilder`) filtrait des bâtiments L0 fraîchement posés qui n'avaient pourtant aucun `IWorkOrder` (`hasWorkOrderFor` suffit).
+  Fichiers modifiés : `core/ConstructionPolicy.java` (retrait des deux filtres + isolation `runSafe` par sous-étape), `core/ColonyFacade.java` (retrait de `isPendingConstruction()`), `docs/AI_CONTEXT.md`.
+- 2026-12-20 (Gemini) : v0.7 « Stocks, Cerveau & Logements » (profil du Gouverneur, suivi des stocks + tendance de production, garde avant construction, impulsion des travailleurs, optimisation domicile ↔ travail).
+  Fichiers créés :
+  - `core/GovernorProfile.java` (lecture `ICitizenSkillHandler` / `Intelligence` & `Knowledge` avec repli sûr ; calcul `cycleIntervalSeconds`, `actionBudget`, `stockCoverageThreshold`, `boostDurationSeconds`, `smartHousingMatching`).
+  - `core/StockTracker.java` (inventaire agrégé par catégorie `WOOD`, `STONE`, `FOOD`, `METAL`, `OTHER` via `IWareHouse.getHandlers()`, estimation de tendance par fenêtre temporelle, seuils minimum avant lancement de chantier).
+  - `core/HousingPolicy.java` (optimisation des distances domicile ↔ travail via `ICitizenData.setHomeBuilding` / `LivingBuildingModule` ; `adviseOnly() == true`).
+  - `core/ProductionBoostPolicy.java` (impulsion temporaire Speed sur l'entité du travailleur d'un bâtiment en pénurie liée au plan ou aux bloqueurs ; `adviseOnly() == true`).
+  Fichiers modifiés :
+  - `core/ConstructionPolicy.java` (garde de stock minimum avant lancement de chantier `StockTracker.hasMinimumStockForBuild`).
+  - `core/GovernorEngine.java` (enregistrement de `HousingPolicy` et `ProductionBoostPolicy` ; budget dynamique selon `GovernorProfile` ; gain d'XP léger sur l'entité du Gouverneur après exécution).
+  - `core/ColonyFacade.java` (helpers `housingStats`, `rehomeSuggestions`, `applyRehome`, `boostWorkerForBuilding`, `rewardGovernorXp`).
+  - `network/GovernorNetwork.java` (protocole `"6"`).
+  - `GovernorCommands.java` (ajout `/governor stock` et `/governor housing`), `ColonyGovernorMod.java` (log `v0.7`), `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini.
+  - Effet de `ICitizenData.setHomeBuilding(IBuilding)` sur la mise à jour de `LivingBuildingModule` et le réveil des citoyens à tester en jeu.
+- 2026-12-21 (Gemini) : v0.8 « Interface à 5 onglets, Coaching Passif, Anti-Spam & FR ».
+  Fichiers créés :
+  - `core/NotificationInbox.java` (boîte de réception par colonie + modes chat `OFF / ONCE / NORMAL` avec déduplication par sujet).
+  - `core/PassiveCoachingManager.java` (coaching passif permanent des compétences par profession à chaque cycle, sans clic manuel ni spam chat).
+  - `network/GovernorSettingsPacket.java` (`TOGGLE_COACHING`, `CYCLE_NOTIFY_MODE`, `MARK_INBOX_READ`, `CLEAR_INBOX`).
+  - `assets/colonygovernor/lang/fr_fr.json` (traduction française complète).
+  - `assets/colonygovernor/textures/gui/tab_normal.png`, `tab_active.png` (marque-pages latéraux DA MineColonies).
+  Fichiers modifiés :
+  - `core/GovernorEngine.java` (remplace `ProductionBoostPolicy` par `PassiveCoachingManager.applyPassiveCoaching`, route les notifs via `NotificationInbox.push`).
+  - `network/GovernorNetwork.java` (protocole `"7"`, enregistrement `GovernorSettingsPacket`), `network/StateResponsePacket.java` (données complètes des 5 onglets).
+  - `client/WindowGovernor.java`, `assets/colonygovernor/gui/window_governor.xml` (`336×238`, 5 onglets : Général, Plan & Propositions, Stocks & Logistique, Citoyens & Coaching, Journal & Messages), `assets/colonygovernor/textures/gui/governor_bg.png`.
+  - `ColonyGovernorMod.java` (log `v0.8` + reset `NotificationInbox` / `PassiveCoachingManager` au `ServerStoppedEvent`), `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.

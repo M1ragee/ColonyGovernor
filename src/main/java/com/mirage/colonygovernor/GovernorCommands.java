@@ -43,6 +43,9 @@ public class GovernorCommands {
                 .then(Commands.literal("toggle").executes(ctx -> withColony(ctx, true, GovernorCommands::toggle)))
                 .then(Commands.literal("status").executes(ctx -> withColony(ctx, false, GovernorCommands::status)))
                 .then(Commands.literal("plan").executes(ctx -> withColony(ctx, false, GovernorCommands::plan)))
+                .then(Commands.literal("blockers").executes(ctx -> withColony(ctx, false, GovernorCommands::blockers)))
+                .then(Commands.literal("stock").executes(ctx -> withColony(ctx, false, GovernorCommands::stock)))
+                .then(Commands.literal("housing").executes(ctx -> withColony(ctx, false, GovernorCommands::housing)))
                 .then(modeNode())
                 .then(Commands.literal("run").executes(ctx -> withColony(ctx, true, GovernorCommands::run)))
                 .then(Commands.literal("proposals").executes(ctx -> withColony(ctx, false, GovernorCommands::proposals)))
@@ -196,6 +199,59 @@ public class GovernorCommands {
                 ));
             }
         }
+        return 1;
+    }
+
+    private static int blockers(ServerPlayer player, IColony colony) {
+        ColonyFacade.BlockerSummary summary = ColonyFacade.inspectBlockers(colony, 10);
+        ColonyFacade.WarehouseSummary wh = ColonyFacade.inspectWarehouses(colony);
+
+        if (summary.totalBlocked() == 0) {
+            player.sendSystemMessage(Component.translatable(
+                    "com.colonygovernor.cmd.blockers_none",
+                    wh.warehouseCount(), wh.totalItems(), wh.usedSlots(), wh.totalSlots()
+            ));
+            return 1;
+        }
+
+        player.sendSystemMessage(Component.translatable(
+                "com.colonygovernor.cmd.blockers_header",
+                summary.totalBlocked(), wh.warehouseCount(), wh.totalItems(), wh.usedSlots(), wh.totalSlots()
+        ));
+        for (ColonyFacade.BlockedRequest req : summary.samples()) {
+            player.sendSystemMessage(Component.translatable(
+                    "com.colonygovernor.cmd.blockers_row",
+                    req.buildingName(), req.itemDescription()
+            ));
+        }
+        return summary.totalBlocked();
+    }
+
+
+    private static int stock(ServerPlayer player, IColony colony) {
+        ColonyFacade.WarehouseSummary wh = ColonyFacade.inspectWarehouses(colony);
+        var snap = com.mirage.colonygovernor.core.StockTracker.sample(colony);
+        player.sendSystemMessage(Component.translatable(
+                "com.colonygovernor.cmd.stock_header",
+                wh.warehouseCount(), wh.totalItems(), wh.usedSlots(), wh.totalSlots()
+        ));
+        for (var cat : com.mirage.colonygovernor.core.StockTracker.Category.values()) {
+            String rateStr = String.format(Locale.ROOT, "%+.1f/m", snap.rate(cat));
+            player.sendSystemMessage(Component.translatable(
+                    "com.colonygovernor.cmd.stock_row",
+                    cat.name(), snap.count(cat), rateStr
+            ));
+        }
+        return 1;
+    }
+
+    private static int housing(ServerPlayer player, IColony colony) {
+        var h = ColonyFacade.housingStats(colony);
+        String avgStr = String.format(Locale.ROOT, "%.1f", h.avgDistance());
+        player.sendSystemMessage(Component.translatable(
+                "com.colonygovernor.cmd.housing_summary",
+                h.usedBeds(), h.totalBeds(), h.opportunities(), avgStr
+        ));
         return 1;
     }
 
