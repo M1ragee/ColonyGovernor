@@ -9,10 +9,13 @@ import com.minecolonies.api.colony.buildings.modules.IAssignsJob;
 import com.minecolonies.api.colony.buildings.modules.IBuildingModule;
 import com.minecolonies.api.colony.managers.interfaces.ICitizenManager;
 import com.minecolonies.api.colony.permissions.Action;
+import com.minecolonies.api.colony.workorders.IWorkOrder;
 import com.minecolonies.core.colony.buildings.modules.settings.BoolSetting;
 import com.minecolonies.core.colony.buildings.workerbuildings.BuildingTownHall;
 import com.mirage.colonygovernor.ColonyGovernorMod;
 import com.mirage.colonygovernor.GovernorManager;
+import com.mirage.colonygovernor.plan.ColonyPlan;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
@@ -27,8 +30,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Point d'entree unique vers l'API MineColonies pour la lecture de l'etat, les permissions, les messages
- * et le reglage d'embauche native. Si MineColonies change, c'est ici (et dans GovernorManager) qu'on adapte.
+ * Point d'entree unique vers l'API MineColonies pour la lecture de l'etat, les permissions, les messages,
+ * les chantiers (IWorkOrder) et le reglage d'embauche native.
  */
 public final class ColonyFacade {
 
@@ -112,12 +115,110 @@ public final class ColonyFacade {
         }
     }
 
+    // ------------------------------------------------------------------ chantiers (IWorkOrder)
+
+    public static List<IWorkOrder> workOrders(IColony colony) {
+        if (colony.getWorkManager() == null) {
+            return List.of();
+        }
+        return new ArrayList<>(colony.getWorkManager().getWorkOrders().values());
+    }
+
+    public static boolean hasWorkOrderFor(IColony colony, BlockPos buildingPos) {
+        if (buildingPos == null) {
+            return false;
+        }
+        for (IWorkOrder wo : workOrders(colony)) {
+            if (wo != null && buildingPos.equals(wo.getLocation())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Niveau le plus eleve parmi les Cabanes de Batisseur construites dans la colonie (0 si aucune). */
+    public static int highestBuilderLevel(IColony colony) {
+        int maxLevel = 0;
+        for (IBuilding b : colony.getServerBuildingManager().getBuildings().values()) {
+            if (b == null || !b.isBuilt() || b.getBuildingLevel() <= 0) {
+                continue;
+            }
+            if (ColonyPlan.matchesBuilding("builder", b.getSchematicName(), b.getBuildingDisplayName())) {
+                maxLevel = Math.max(maxLevel, b.getBuildingLevel());
+            }
+        }
+        return maxLevel;
+    }
+
+    /**
+     * Demande la construction ou l'amelioration d'un batiment via IBuilding.requestUpgrade(Player, BlockPos).
+     * Le second parametre est la position de la Cabane de Batisseur (ou BlockPos.ZERO pour choix automatique).
+     * Exige au moins un officier en ligne.
+     */
+    public static int requestBuildingUpgrade(IColony colony, BlockPos buildingPos) {
+        if (buildingPos == null || hasWorkOrderFor(colony, buildingPos)) {
+            return 0;
+        }
+        IBuilding building = colony.getServerBuildingManager().getBuildings().get(buildingPos);
+        if (building == null) {
+            return 0;
+        }
+        Player officer = colony.getMessagePlayerEntities().stream().findFirst().orElse(null);
+        if (officer == null) {
+            ColonyGovernorMod.LOGGER.warn(
+                    "[Colony Governor] Cannot request upgrade for {} in colony {}: no officer online.",
+                    building.getSchematicName(), colony.getName());
+            return 0;
+        }
+        BlockPos builderPos = findBuilderForUpgrade(colony, building, buildingPos);
+        building.requestUpgrade(officer, builderPos);
+        boolean created = hasWorkOrderFor(colony, buildingPos);
+        if (!created) {
+            ColonyGovernorMod.LOGGER.warn(
+                    "[Colony Governor] requestUpgrade({}, builder={}) did not create a WorkOrder in colony {}.",
+                    building.getSchematicName(), builderPos, colony.getName());
+        }
+        return created ? 1 : 0;
+    }
+
+    private static BlockPos findBuilderForUpgrade(IColony colony, IBuilding target, BlockPos targetPos) {
+        if (ColonyPlan.matchesBuilding("builder", target.getSchematicName(), target.getBuildingDisplayName())
+                && target.getBuildingLevel() == 0) {
+            return targetPos;
+        }
+        int requiredLevel = Math.max(1, target.getBuildingLevel() + 1);
+        BlockPos bestBuilder = null;
+        int bestLevel = 0;
+        for (var entry : colony.getServerBuildingManager().getBuildings().entrySet()) {
+            IBuilding b = entry.getValue();
+            if (b == null || !b.isBuilt() || b.getBuildingLevel() < requiredLevel) {
+                continue;
+            }
+            if (ColonyPlan.matchesBuilding("builder", b.getSchematicName(), b.getBuildingDisplayName())) {
+                int lvl = b.getBuildingLevel();
+                if (lvl > bestLevel) {
+                    bestLevel = lvl;
+                    bestBuilder = entry.getKey();
+                }
+            }
+        }
+        return bestBuilder != null ? bestBuilder : BlockPos.ZERO;
+    }
+
+    public static int setWorkOrderPriority(IColony colony, int workOrderId, int priority) {
+        for (IWorkOrder wo : workOrders(colony)) {
+            if (wo != null && wo.getID() == workOrderId) {
+                if (wo.getPriority() == priority) {
+                    return 0;
+                }
+                wo.setPriority(priority);
+                return 1;
+            }
+        }
+        return 0;
+    }
+
     // ------------------------------------------------------------------ embauche native de MineColonies
-    //
-    // MineColonies embauche seul : WorkerBuildingModule.onColonyTick appelle BuildingUtils.canAutoHire, vrai si
-    //  - le module est en HiringMode.DEFAULT et le reglage de l'hotel de ville "Auto Worker Hiring" est actif, ou
-    //  - le module est en HiringMode.AUTO.
-    // Tant que c'est actif, les postes sont remplis AVANT le Gouverneur, qui ne voit alors rien a proposer.
 
     /** Reglage "Auto Worker Hiring" de l'hotel de ville (vrai = MineColonies embauche seul). */
     public static boolean isNativeAutoHiring(IColony colony) {
@@ -139,7 +240,7 @@ public final class ColonyFacade {
         if (setting == null || setting.getValue() == enabled) {
             return false;
         }
-        setting.trigger(); // inverse la valeur booleenne
+        setting.trigger();
         if (settings instanceof AbstractBuildingModule module) {
             module.markDirty();
         }

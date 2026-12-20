@@ -18,8 +18,12 @@ public final class GovernorEngine {
 
     /** Pour ajouter une fonction au Gouverneur : creer une GovernorPolicy et l'ajouter ici. */
     private static final List<GovernorPolicy> POLICIES = List.of(
-            new WorkforcePolicy()
+            new WorkforcePolicy(),
+            new ConstructionPolicy()
     );
+
+    private record PlannedAction(GovernorAction action, boolean adviseOnly) {
+    }
 
     private GovernorEngine() {
     }
@@ -42,29 +46,32 @@ public final class GovernorEngine {
         GovernorManager.syncNativeHiring(colony);
 
         ColonyState state = ColonyFacade.snapshot(colony);
-        List<GovernorAction> actions = new ArrayList<>();
+        List<PlannedAction> planned = new ArrayList<>();
         for (GovernorPolicy policy : POLICIES) {
             try {
-                actions.addAll(policy.evaluate(colony, state));
+                boolean adviseOnly = policy.adviseOnly();
+                for (GovernorAction action : policy.evaluate(colony, state)) {
+                    planned.add(new PlannedAction(action, adviseOnly));
+                }
             } catch (RuntimeException e) {
                 ColonyGovernorMod.LOGGER.error("[Colony Governor] Policy '{}' failed", policy.id(), e);
             }
         }
-        actions.sort((a, b) -> Integer.compare(b.priority(), a.priority()));
+        planned.sort((a, b) -> Integer.compare(b.action().priority(), a.action().priority()));
 
         int budget = GovernorConfig.SERVER.maxActionsPerCycle.get();
         int changes = 0;
-        for (GovernorAction action : actions) {
+        for (PlannedAction item : planned) {
             if (budget <= 0) {
                 break;
             }
-            if (level == AutonomyLevel.AUTO) {
-                int applied = execute(colony, runtime, action, LogKind.EXECUTED);
+            if (level == AutonomyLevel.AUTO && !item.adviseOnly()) {
+                int applied = execute(colony, runtime, item.action(), LogKind.EXECUTED);
                 if (applied > 0) {
                     changes += applied;
                     budget--;
                 }
-            } else if (propose(colony, runtime, action)) {
+            } else if (propose(colony, runtime, item.action())) {
                 budget--;
             }
         }

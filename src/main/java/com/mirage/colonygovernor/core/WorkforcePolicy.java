@@ -4,13 +4,17 @@ import com.minecolonies.api.colony.IColony;
 import com.mirage.colonygovernor.GovernorManager;
 import com.mirage.colonygovernor.GovernorManager.BuildingVacancyPlan;
 import com.mirage.colonygovernor.GovernorManager.CandidatePreview;
+import com.mirage.colonygovernor.plan.ColonyPlan;
+import com.mirage.colonygovernor.plan.ColonyPlanEvaluator;
+import com.mirage.colonygovernor.plan.ColonyPlanManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
-/** Premiere politique : affecter les citoyens sans emploi aux postes vacants (une carte detaillee par batiment). */
+/** Premiere politique : affecter les citoyens sans emploi aux postes vacants, tries selon le ColonyPlan. */
 public class WorkforcePolicy implements GovernorPolicy {
 
     @Override
@@ -24,14 +28,18 @@ public class WorkforcePolicy implements GovernorPolicy {
             return List.of();
         }
 
+        ColonyPlan planConfig = ColonyPlanManager.activePlan();
+        Set<String> activeStageKeys = ColonyPlanEvaluator.evaluate(colony).activeStageBuildingKeys();
+
         List<GovernorAction> actions = new ArrayList<>();
         for (BuildingVacancyPlan plan : GovernorManager.buildVacancyPlans(colony)) {
             BlockPos pos = plan.buildingPos();
             int level = Math.max(0, plan.building().getBuildingLevel());
+            String schematic = plan.building().getSchematicName();
             String rawName = plan.building().getBuildingDisplayName();
             Component buildingName = (rawName != null && !rawName.isBlank())
                     ? Component.translatable(rawName)
-                    : Component.literal(plan.building().getSchematicName());
+                    : Component.literal(schematic != null ? schematic : "?");
 
             List<String> preferredNames = plan.candidates().stream()
                     .map(CandidatePreview::name)
@@ -40,6 +48,8 @@ public class WorkforcePolicy implements GovernorPolicy {
             String primarySkillName = plan.candidates().get(0).skillName();
             String skillShort = abbreviateSkill(primarySkillName);
             String whoText = formatCandidates(plan.candidates(), skillShort);
+
+            int priority = computePriority(planConfig, activeStageKeys, schematic, plan.unbuiltBuilder());
 
             Component title = Component.translatable(
                     "com.colonygovernor.policy.workforce_title",
@@ -61,12 +71,29 @@ public class WorkforcePolicy implements GovernorPolicy {
                     title,
                     target,
                     reason,
-                    50,
+                    priority,
                     targetColony -> GovernorManager.assignToBuilding(targetColony, pos, preferredNames)
             ));
         }
 
         return actions;
+    }
+
+    private static int computePriority(ColonyPlan planConfig, Set<String> activeStageKeys,
+                                       String schematic, boolean unbuiltBuilder) {
+        int priority = planConfig.priorityForBuilding(schematic);
+        if (unbuiltBuilder) {
+            priority += 10;
+        }
+        if (schematic != null && !activeStageKeys.isEmpty()) {
+            for (String key : activeStageKeys) {
+                if (ColonyPlan.matchesBuilding(key, schematic, null)) {
+                    priority += 15;
+                    break;
+                }
+            }
+        }
+        return priority;
     }
 
     private static Component buildReason(BuildingVacancyPlan plan, String skillShort) {

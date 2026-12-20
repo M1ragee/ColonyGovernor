@@ -9,6 +9,7 @@ import com.mirage.colonygovernor.core.ColonyRuntime;
 import com.mirage.colonygovernor.core.ColonyState;
 import com.mirage.colonygovernor.core.GovernorAction;
 import com.mirage.colonygovernor.core.GovernorRuntime;
+import com.mirage.colonygovernor.plan.ColonyPlanEvaluator;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -38,6 +39,10 @@ public record StateResponsePacket(
         boolean underAttack,
         boolean nativeAutoHiring,
         int nativeAutoModules,
+        int planCompletedStages,
+        int planTotalStages,
+        String planStageName,
+        String planNextGoal,
         List<ProposalView> proposals,
         List<LogEntryView> logs,
         Component feedback
@@ -55,6 +60,7 @@ public record StateResponsePacket(
         return new StateResponsePacket(
                 dimension, colonyId, false, false, "",
                 AutonomyLevel.OFF, "", 0, 0, 0, 0, 0.0, false, false, 0,
+                0, 0, "", "",
                 List.of(), List.of(), Component.translatable("com.colonygovernor.gui.colony_not_found")
         );
     }
@@ -67,6 +73,7 @@ public record StateResponsePacket(
                 .orElse("");
         ColonyState state = ColonyFacade.snapshot(colony);
         ColonyRuntime runtime = GovernorRuntime.of(colony);
+        ColonyPlanEvaluator.PlanProgress planProgress = ColonyPlanEvaluator.evaluate(colony);
 
         List<ProposalView> proposalViews = new ArrayList<>();
         for (ColonyRuntime.Proposal p : runtime.pending()) {
@@ -105,6 +112,10 @@ public record StateResponsePacket(
                 state.underAttack(),
                 ColonyFacade.isNativeAutoHiring(colony),
                 ColonyFacade.countNativeAutoModules(colony),
+                planProgress.completedStages(),
+                planProgress.totalStages(),
+                planProgress.currentStageName(),
+                planProgress.nextGoalSummary(),
                 proposalViews,
                 logViews,
                 feedback != null ? feedback : Component.empty()
@@ -127,6 +138,10 @@ public record StateResponsePacket(
         buf.writeBoolean(msg.underAttack());
         buf.writeBoolean(msg.nativeAutoHiring());
         buf.writeVarInt(msg.nativeAutoModules());
+        buf.writeVarInt(msg.planCompletedStages());
+        buf.writeVarInt(msg.planTotalStages());
+        buf.writeUtf(msg.planStageName() != null ? msg.planStageName() : "");
+        buf.writeUtf(msg.planNextGoal() != null ? msg.planNextGoal() : "");
 
         buf.writeVarInt(msg.proposals().size());
         for (ProposalView p : msg.proposals()) {
@@ -162,6 +177,10 @@ public record StateResponsePacket(
         boolean underAttack = buf.readBoolean();
         boolean nativeAutoHiring = buf.readBoolean();
         int nativeAutoModules = buf.readVarInt();
+        int planCompletedStages = buf.readVarInt();
+        int planTotalStages = buf.readVarInt();
+        String planStageName = buf.readUtf();
+        String planNextGoal = buf.readUtf();
 
         int propCount = Math.min(buf.readVarInt(), MAX_PROPOSALS);
         List<ProposalView> proposals = new ArrayList<>(propCount);
@@ -189,7 +208,9 @@ public record StateResponsePacket(
         return new StateResponsePacket(
                 dimension, colonyId, found, canManage, colonyName, mode, governorName,
                 citizens, maxCitizens, unemployed, vacantSlots, happiness, underAttack,
-                nativeAutoHiring, nativeAutoModules, proposals, logs, feedback
+                nativeAutoHiring, nativeAutoModules,
+                planCompletedStages, planTotalStages, planStageName, planNextGoal,
+                proposals, logs, feedback
         );
     }
 

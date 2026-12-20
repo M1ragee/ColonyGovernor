@@ -1,0 +1,110 @@
+{
+  "workforcePriorities": {
+    "builder": 100,
+    "forester": 80,
+    "lumberjack": 80,
+    "miner": 75,
+    "warehouse": 70,
+    "deliveryman": 68,
+    "courier": 68,
+    "cook": 62,
+    "restaurant": 62,
+    "farmer": 60,
+    "baker": 58,
+    "guardtower": 55,
+    "barracks": 55,
+    "hospital": 54
+  },
+  "stages": [
+    {
+      "id": "foundations",
+      "name": "Foundations",
+      "goals": [
+        {
+          "building": "townhall",
+          "label": "Town Hall",
+          "minLevel": 1,
+          "requireStaffed": false
+        },
+        {
+          "building": "builder",
+          "label": "Builder's Hut",
+          "minLevel": 1,
+          "requireStaffed": true
+        }
+      ]
+    },
+    {
+      "id": "resources",
+      "name": "Basic Resources",
+      "goals": [
+        {
+          "building": "forester|lumberjack",
+          "label": "Forester's Hut",
+          "minLevel": 1,
+          "requireStaffed": true
+        },
+        {
+          "building": "miner",
+          "label": "Miner's Hut",
+          "minLevel": 1,
+          "requireStaffed": true
+        }
+      ]
+    },
+    {
+      "id": "logistics",
+      "name": "Logistics",
+      "goals": [
+        {
+          "building": "warehouse",
+          "label": "Warehouse",
+          "minLevel": 1,
+          "requireStaffed": false
+        },
+        {
+          "building": "deliveryman|courier",
+          "label": "Courier's Hut",
+          "minLevel": 1,
+          "requireStaffed": true
+        }
+      ]
+    },
+    {
+      "id": "food",
+      "name": "Food & Sustenance",
+      "goals": [
+        {
+          "building": "cook|restaurant",
+          "label": "Restaurant",
+          "minLevel": 1,
+          "requireStaffed": true
+        },
+        {
+          "building": "farmer|farm",
+          "label": "Farm",
+          "minLevel": 1,
+          "requireStaffed": true
+        }
+      ]
+    },
+    {
+      "id": "growth",
+      "name": "Security & Growth",
+      "goals": [
+        {
+          "building": "guardtower|guard",
+          "label": "Guard Tower",
+          "minLevel": 1,
+          "requireStaffed": true
+        },
+        {
+          "building": "townhall",
+          "label": "Town Hall",
+          "minLevel": 2,
+          "requireStaffed": false
+        }
+      ]
+    }
+  ]
+}

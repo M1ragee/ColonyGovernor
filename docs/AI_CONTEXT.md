@@ -25,12 +25,14 @@ ce fichier prime : tout y est vérifié sur le jar fourni.
 | `GovernorConfig` | Config serveur (`defaultAutonomy`, `maxActionsPerCycle`, `proposalLifetimeSeconds`, `maxPendingProposals`, `takeOverNativeHiring`, `excludedBuildings`) |
 | `GovernorCommands` | `/governor mode|status|run|proposals|approve|reject|log|toggle|hire|fire` |
 | `mixin/TownHallWindowMixin` | Bouton sur `WindowMainPage` (capture `BuildingTownHall.View` dans `<init>`, `require = 0`) ouvrant `WindowGovernor` |
-| `network/GovernorNetwork`, `RequestStatePacket`, `StateResponsePacket`, `GovernorActionPacket`, `OpenGovernorPacket`, `RequestOpenColonyPacket` | Canal `SimpleChannel` dédié (`colonygovernor:main`, protocole `3`) ; colonie ciblée par `dimension` + `id`, permissions revérifiées serveur |
+| `network/GovernorNetwork`, `RequestStatePacket`, `StateResponsePacket`, `GovernorActionPacket`, `OpenGovernorPacket`, `RequestOpenColonyPacket` | Canal `SimpleChannel` dédié (`colonygovernor:main`, protocole `4`) ; colonie ciblée par `dimension` + `id`, permissions revérifiées serveur |
+| `plan/ColonyPlan`, `plan/ColonyPlanManager`, `plan/ColonyPlanEvaluator` | Plan de colonie JSON de datapack (`data/colonygovernor/plans/default.json`), priorités de recrutement et suivi d'étapes |
 | `ModGovernorItems`, `item/GovernorLedgerItem` | Item « Registre du Gouverneur » (onglet créatif, recette, liaison NBT dimension+id, ouverture à distance) |
 | `client/WindowGovernor`, `client/ClientGovernorBridge`, `client/ClientGovernorEvents` | Fenêtre BlockUI, pont client isolé (mémoire de dernière colonie), `KeyMapping` (`G` par défaut) et nettoyage à la déconnexion |
 | `core/GovernorEngine` | Boucle observer → décider → agir (`runCycle`, `approve`, `reject`) |
 | `core/GovernorPolicy`, `GovernorAction` | Une politique **lit** l'état et renvoie des actions (avec `detailTitle`/`detailTarget`/`detailReason` pour les cartes UI) ; elle ne modifie rien dans `evaluate()` |
-| `core/WorkforcePolicy` | Première politique : affecter les chômeurs aux postes vacants |
+| `core/WorkforcePolicy` | Politique d'embauche : affecter les chômeurs aux postes vacants selon les priorités du `ColonyPlan` |
+| `core/ConstructionPolicy` | Politique de construction (mode ADVISE) : propose de lancer les chantiers requis par l'étape active et de remonter la priorité des `IWorkOrder` |
 | `core/ColonyState`, `ColonyRuntime`, `GovernorRuntime` | Instantané de la colonie ; propositions et journal (transitoires, non sauvegardés) |
 | `core/ColonyFacade` | **Seul point d'accès** à MineColonies pour état, permissions, messages, embauche native |
 | `core/AutonomyLevel` | OFF / ADVISE / AUTO |
@@ -234,3 +236,48 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   - Attribut XML `scale="0.8"` sur `<text>` dans BlockUI 1.0.194 non vérifié par `javap` sur `AbstractTextElement` (les hauteurs de ligne `9px` / boîtes `32px` restent dimensionnées pour éviter tout chevauchement même à `scale="1.0"`).
   - Rendu visuel final des textures 1:1 et des boutons `OK`/`X` à confirmer en jeu (notamment à GUI scale 2, 3 et 4).
   Prochaine étape recommandée : compiler et tester en jeu, commiter sur Git, puis lancer P5 (`javap` des API construction/ressources/entrepôt avant la v0.5 « Plan »).
+- 2026-12-20 (Gemini) : v0.5-A « Plan & Priorités » (plan de colonie JSON de datapack, priorités de recrutement dans `WorkforcePolicy`, suivi du plan dans `WindowGovernor` et `/governor plan`).
+  Fichiers créés :
+  - `plan/ColonyPlan.java` (modèle immuable : `workforcePriorities`, `stages`, `Goal`)
+  - `plan/ColonyPlanManager.java` (`SimpleJsonResourceReloadListener` sur `plans`, enregistré via `AddReloadListenerEvent`, avec plan par défaut intégré en repli)
+  - `plan/ColonyPlanEvaluator.java` (évalue les étapes en lecture seule via `IBuilding.getSchematicName()`, `isBuilt()`, `getBuildingLevel()`, `IAssignsJob.getAssignedCitizen()`)
+  - `src/main/resources/data/colonygovernor/plans/default.json` (5 étapes : Foundations, Basic Resources, Logistics, Food & Sustenance, Security & Growth + priorités de postes : Builder 100 > Forester 80 > Miner 75 > Warehouse/Courier 70/68 > Food 62/60 > Guard 55 > Reste 50).
+  Fichiers modifiés :
+  - `ColonyGovernorMod.java` (enregistrement `AddReloadListenerEvent` pour `ColonyPlanManager`, log `v0.5-A`)
+  - `core/WorkforcePolicy.java` (calcul de priorité dynamique via `ColonyPlan` + bonus `+15` si le bâtiment fait partie de l'étape active + bonus `+10` pour Builder L0)
+  - `GovernorCommands.java` (ajout `/governor plan`)
+  - `network/GovernorNetwork.java` (protocole `"4"`), `network/StateResponsePacket.java` (ajout `planCompletedStages`, `planTotalStages`, `planStageName`, `planNextGoal`)
+  - `client/WindowGovernor.java`, `assets/colonygovernor/gui/window_governor.xml` (`308×226` avec ligne `planLine` dédiée), `assets/colonygovernor/textures/gui/governor_bg.png`
+  - `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini.
+  - Chargement du datapack `data/colonygovernor/plans/default.json` via `SimpleJsonResourceReloadListener` et rendu visuel de `planLine` en `308×226` à confirmer en jeu.
+  Prochaine étape recommandée : tester v0.5-A en jeu (`/governor plan`, priorité Builder avant Cook dans `WindowGovernor`), puis passer à v0.5-B (`ConstructionPolicy` en `ADVISE` après vérification `javap` de `IWorkManager`/`IWorkOrder`).
+- 2026-12-20 (Gemini) : v0.5-B (`ConstructionPolicy` en mode `ADVISE` : lancement d'améliorations/constructions du plan + priorisation des `IWorkOrder`).
+  Fichiers créés :
+  - `core/ConstructionPolicy.java` (`adviseOnly() == true` : propose `requestUpgrade` pour les bâtiments `UNBUILT` de l'étape active sans `IWorkOrder`, et propose de remonter la priorité des `IWorkOrder` non réclamés selon `ColonyPlan`).
+  Fichiers modifiés :
+  - `core/GovernorPolicy.java` (ajout `default boolean adviseOnly() { return false; }`)
+  - `core/GovernorEngine.java` (enregistrement de `ConstructionPolicy` dans `POLICIES` ; si `policy.adviseOnly()` est vrai, l'action est toujours proposée et jamais exécutée sans validation, même en mode `AUTO`)
+  - `core/ColonyFacade.java` (ajout `workOrders(colony)`, `hasWorkOrderFor(colony, pos)`, `requestBuildingUpgrade(colony, pos)`, `setWorkOrderPriority(colony, id, priority)`)
+  - `ColonyGovernorMod.java` (log `v0.5-B`)
+  - `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini.
+  - Signatures exactes de `IWorkManager.getWorkOrders()` (supposé `Map<Integer, IWorkOrder>`), `IWorkOrder.getID()`, `IWorkOrder.getLocation()`, `IWorkOrder.getPriority()`, `IWorkOrder.setPriority(int)` et `IWorkOrder.isClaimed()` à confirmer par `./gradlew build` (ou `javap` si erreur).
+  - `IBuilding.requestUpgrade(Player, BlockPos)` exige un officier en ligne (`colony.getMessagePlayerEntities()`) ; à tester en jeu à l'approbation d'une proposition de construction.
+  Prochaine étape recommandée : compiler et tester v0.5-B en jeu (poser une hutte de l'étape active sans lancer le build, vérifier que la proposition apparaît dans `WindowGovernor` et que `OK` crée bien le `WorkOrder`), puis commiter la v0.5 complète sur Git !
+- 2026-12-20 (Gemini) : correctif v0.5-B.1 (détection des alias MineColonies `lumberjack`/`forester`, `courier`/`deliveryman`, `restaurant`/`cook`, etc.).
+  Bug utilisateur : la Forester's Hut posée dans la colonie restait affichée `missing` car son `schematicName` interne dans MineColonies est `lumberjack` et non `forester`.
+  Fichiers modifiés : `plan/ColonyPlan.java` (ajout `matchesBuilding(goalKey, schematicName, displayName)` avec alias séparés par `|`), `plan/ColonyPlanEvaluator.java`, `core/ConstructionPolicy.java`, `data/colonygovernor/plans/default.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-20 (Gemini) : correctif v0.5-B.2 (paramètre `builder` dans `IBuilding.requestUpgrade(Player, BlockPos)`).
+  Bug utilisateur : à l'approbation de `Build Forester's Hut L0->L1`, MineColonies répondait que le bâtiment nécessitait une Builder's Hut L1 alors qu'il y en avait déjà une.
+  Cause : le 2e paramètre de `IBuilding.requestUpgrade(Player, BlockPos)` est la position de la **Cabane de Bâtisseur** (ou `BlockPos.ZERO`), et non la position du bâtiment cible.
+  Fichiers modifiés : `core/ColonyFacade.java` (ajout `findBuilderForUpgrade` qui sélectionne la Builder's Hut construite de niveau suffisant, ou `BlockPos.ZERO`), `docs/AI_CONTEXT.md`.
+- 2026-12-20 (Gemini) : correctif v0.5-B.3 (audit complet du pipeline de propositions : constructions hors étape active, alias `WorkforcePolicy`, garde niveau Builder).
+  Retours utilisateur : aucune proposition n'apparaissait dans certains cas après v0.5-B.2.
+  Causes identifiées à l'audit :
+  1. `ConstructionPolicy` ne proposait que les bâtiments de l'étape active du plan (`currentStageGoals`) : toute autre hutte posée au niveau 0 (Maison, Ferme, Entrepôt, etc.) ou hors étape active était ignorée.
+  2. `WorkforcePolicy.computePriority` utilisait encore `lower.contains(key)` au lieu de `ColonyPlan.matchesBuilding`, cassant le bonus `+15` pour les clés à alias (`forester|lumberjack`, etc.).
+  3. `ColonyFacade.findBuilderForUpgrade` pouvait renvoyer une Builder's Hut de niveau insuffisant pour un upgrade L2+, et `ConstructionPolicy` ne vérifiait pas `highestBuilderLevel` avant de proposer.
+  Fichiers modifiés : `core/ConstructionPolicy.java`, `core/ColonyFacade.java`, `core/WorkforcePolicy.java`, `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.

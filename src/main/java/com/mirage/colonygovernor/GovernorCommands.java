@@ -7,6 +7,7 @@ import com.mirage.colonygovernor.core.ColonyRuntime;
 import com.mirage.colonygovernor.core.ColonyState;
 import com.mirage.colonygovernor.core.GovernorEngine;
 import com.mirage.colonygovernor.core.GovernorRuntime;
+import com.mirage.colonygovernor.plan.ColonyPlanEvaluator;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -41,6 +42,7 @@ public class GovernorCommands {
         dispatcher.register(Commands.literal("governor")
                 .then(Commands.literal("toggle").executes(ctx -> withColony(ctx, true, GovernorCommands::toggle)))
                 .then(Commands.literal("status").executes(ctx -> withColony(ctx, false, GovernorCommands::status)))
+                .then(Commands.literal("plan").executes(ctx -> withColony(ctx, false, GovernorCommands::plan)))
                 .then(modeNode())
                 .then(Commands.literal("run").executes(ctx -> withColony(ctx, true, GovernorCommands::run)))
                 .then(Commands.literal("proposals").executes(ctx -> withColony(ctx, false, GovernorCommands::proposals)))
@@ -72,10 +74,6 @@ public class GovernorCommands {
                         }));
     }
 
-    /**
-     * Trouve la colonie ou se tient le joueur. Si requireManage est vrai, le joueur doit avoir la
-     * permission MANAGE_HUTS dans cette colonie.
-     */
     private static int withColony(CommandContext<CommandSourceStack> ctx, boolean requireManage, ColonyAction action)
             throws CommandSyntaxException {
         ServerPlayer player = ctx.getSource().getPlayerOrException();
@@ -155,6 +153,48 @@ public class GovernorCommands {
         ));
         if (level == AutonomyLevel.ADVISE && (nativeOn || nativeModules > 0)) {
             player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.advise_warning"));
+        }
+        return 1;
+    }
+
+    private static int plan(ServerPlayer player, IColony colony) {
+        ColonyPlanEvaluator.PlanProgress progress = ColonyPlanEvaluator.evaluate(colony);
+        if (progress.isComplete()) {
+            player.sendSystemMessage(Component.translatable(
+                    "com.colonygovernor.cmd.plan_complete",
+                    progress.completedStages(),
+                    progress.totalStages()
+            ));
+            return 1;
+        }
+
+        player.sendSystemMessage(Component.translatable(
+                "com.colonygovernor.cmd.plan_header",
+                progress.completedStages(),
+                progress.totalStages(),
+                progress.currentStageName()
+        ));
+        for (ColonyPlanEvaluator.GoalProgress gp : progress.currentStageGoals()) {
+            if (gp.isDone()) {
+                player.sendSystemMessage(Component.translatable(
+                        "com.colonygovernor.cmd.plan_goal_done",
+                        gp.goal().label(),
+                        gp.goal().minLevel()
+                ));
+            } else {
+                Component stateText = switch (gp.state()) {
+                    case MISSING -> Component.translatable("com.colonygovernor.plan.status.missing");
+                    case UNBUILT -> Component.translatable("com.colonygovernor.plan.status.unbuilt", gp.goal().minLevel());
+                    case UNSTAFFED -> Component.translatable("com.colonygovernor.plan.status.unstaffed");
+                    case DONE -> Component.translatable("com.colonygovernor.plan.status.done");
+                };
+                player.sendSystemMessage(Component.translatable(
+                        "com.colonygovernor.cmd.plan_goal_pending",
+                        gp.goal().label(),
+                        gp.goal().minLevel(),
+                        stateText
+                ));
+            }
         }
         return 1;
     }

@@ -3,7 +3,9 @@ package com.mirage.colonygovernor;
 import com.mojang.logging.LogUtils;
 import com.mirage.colonygovernor.core.GovernorRuntime;
 import com.mirage.colonygovernor.network.GovernorNetwork;
+import com.mirage.colonygovernor.plan.ColonyPlanManager;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.AddReloadListenerEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -32,7 +34,7 @@ public class ColonyGovernorMod {
         MinecraftForge.EVENT_BUS.register(new GovernorCommands());
         MinecraftForge.EVENT_BUS.register(serverTicker);
 
-        LOGGER.info("Colony Governor v0.4-B loaded successfully.");
+        LOGGER.info("Colony Governor v0.5-B loaded successfully.");
     }
 
     private void onCommonSetup(final FMLCommonSetupEvent event) {
@@ -41,6 +43,11 @@ public class ColonyGovernorMod {
             ModGovernorJobs.attachToTownHall();
             ModGovernorJobs.registerCitizenSounds();
         });
+    }
+
+    @SubscribeEvent
+    public void onAddReloadListeners(AddReloadListenerEvent event) {
+        event.addListener(new ColonyPlanManager());
     }
 
     @SubscribeEvent

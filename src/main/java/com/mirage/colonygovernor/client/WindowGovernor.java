@@ -102,6 +102,7 @@ public class WindowGovernor extends BOWindow {
         setText("governorLabel", Component.translatable("com.colonygovernor.gui.loading"));
         setText("summaryLine1", Component.empty());
         setText("summaryLine2", Component.empty());
+        setText("planLine", Component.empty());
         setText("feedbackLabel", Component.empty());
         setText("proposalsHeader", Component.translatable("com.colonygovernor.gui.proposals_header", 0));
         setText("logHeader", Component.translatable("com.colonygovernor.gui.log_header"));
@@ -115,6 +116,7 @@ public class WindowGovernor extends BOWindow {
         if (!state.found()) {
             setText("title", Component.translatable("com.colonygovernor.gui.title", initialColonyName));
             setText("governorLabel", Component.translatable("com.colonygovernor.gui.colony_not_found"));
+            setText("planLine", Component.empty());
             setText("feedbackLabel", state.feedback());
             setManageButtonsEnabled(false);
             refreshLists();
@@ -153,6 +155,24 @@ public class WindowGovernor extends BOWindow {
                 nativeState,
                 state.nativeAutoModules()
         ));
+
+        if (state.planTotalStages() > 0 && state.planCompletedStages() >= state.planTotalStages()) {
+            setText("planLine", Component.translatable(
+                    "com.colonygovernor.gui.plan_complete",
+                    state.planCompletedStages(),
+                    state.planTotalStages()
+            ));
+        } else if (state.planTotalStages() > 0) {
+            setText("planLine", Component.translatable(
+                    "com.colonygovernor.gui.plan_line",
+                    state.planCompletedStages(),
+                    state.planTotalStages(),
+                    state.planStageName(),
+                    state.planNextGoal()
+            ));
+        } else {
+            setText("planLine", Component.empty());
+        }
 
         if (!state.canManage()) {
             setText("feedbackLabel", Component.translatable("com.colonygovernor.gui.no_permission"));
