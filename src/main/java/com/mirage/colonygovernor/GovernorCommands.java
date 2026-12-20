@@ -1,9 +1,6 @@
 package com.mirage.colonygovernor;
 
-import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.buildings.IBuilding;
-import com.minecolonies.core.colony.buildings.modules.WorkerBuildingModule;
 import com.mirage.colonygovernor.core.AutonomyLevel;
 import com.mirage.colonygovernor.core.ColonyFacade;
 import com.mirage.colonygovernor.core.ColonyRuntime;
@@ -115,6 +112,10 @@ public class GovernorCommands {
                 colony.getName(),
                 Component.translatable(level.translationKey())
         ));
+        if (level == AutonomyLevel.ADVISE
+                && (ColonyFacade.isNativeAutoHiring(colony) || ColonyFacade.countNativeAutoModules(colony) > 0)) {
+            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.advise_warning"));
+        }
         return 1;
     }
 
@@ -125,6 +126,14 @@ public class GovernorCommands {
                 colony.getName(),
                 Component.translatable(level.translationKey())
         ));
+
+        var governor = GovernorManager.getAssignedGovernor(colony);
+        if (governor.isPresent()) {
+            player.sendSystemMessage(Component.translatable(
+                    "com.colonygovernor.cmd.status_governor", governor.get().getName()));
+        } else {
+            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.status_governor_none"));
+        }
 
         ColonyState state = ColonyFacade.snapshot(colony);
         player.sendSystemMessage(Component.translatable(
@@ -182,10 +191,16 @@ public class GovernorCommands {
     }
 
     private static int approve(ServerPlayer player, IColony colony, int id) {
+        ColonyRuntime runtime = GovernorRuntime.of(colony);
+        boolean existed = id < 0 ? runtime.pendingCount() > 0 : runtime.find(id) != null;
         int done = GovernorEngine.approve(colony, id);
-        if (done == 0) {
+        if (!existed) {
             player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.proposal_not_found"));
             return 0;
+        }
+        if (done == 0) {
+            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.approved_noop"));
+            return 1;
         }
         player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.approved", done));
         return 1;
@@ -207,7 +222,7 @@ public class GovernorCommands {
             player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.log_empty"));
             return 1;
         }
-        long now = colony.getWorld().getGameTime();
+        long now = ColonyFacade.gameTime(colony);
         player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.log_header"));
         for (ColonyRuntime.LogEntry entry : entries) {
             player.sendSystemMessage(Component.translatable(
@@ -223,52 +238,51 @@ public class GovernorCommands {
     // ------------------------------------------------------------------ poste de Gouverneur
 
     private static int hire(ServerPlayer player, IColony colony) {
-        if (!colony.getServerBuildingManager().hasTownHall()) {
-            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_town_hall"));
-            return 0;
-        }
-
-        IBuilding townHall = colony.getServerBuildingManager().getTownHall();
-        WorkerBuildingModule module = townHall.getModule(ModGovernorJobs.GOVERNOR_WORK_MODULE);
-        if (module == null) {
-            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_module"));
-            return 0;
-        }
-
-        if (module.isFull()) {
-            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.already_hired"));
-            return 1;
-        }
-
-        for (ICitizenData citizen : colony.getCitizenManager().getCitizens()) {
-            if (citizen.getJob() == null && !citizen.isChild()) {
-                if (module.assignCitizen(citizen)) {
-                    player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.hired", citizen.getName()));
-                    return 1;
-                }
+        GovernorManager.HireResult result = GovernorManager.hireGovernor(colony);
+        return switch (result.status()) {
+            case NO_TOWN_HALL -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_town_hall"));
+                yield 0;
             }
-        }
-
-        player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_unemployed"));
-        return 0;
+            case NO_MODULE -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_module"));
+                yield 0;
+            }
+            case TOWN_HALL_TOO_LOW -> {
+                player.sendSystemMessage(Component.translatable(
+                        "com.colonygovernor.cmd.town_hall_level", result.requiredLevel()));
+                yield 0;
+            }
+            case ALREADY_HIRED -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.already_hired"));
+                yield 1;
+            }
+            case NO_UNEMPLOYED -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_unemployed"));
+                yield 0;
+            }
+            case HIRED -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.hired", result.citizenName()));
+                yield 1;
+            }
+        };
     }
 
     private static int fire(ServerPlayer player, IColony colony) {
-        if (!colony.getServerBuildingManager().hasTownHall()) {
-            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_town_hall"));
-            return 0;
-        }
-
-        IBuilding townHall = colony.getServerBuildingManager().getTownHall();
-        WorkerBuildingModule module = townHall.getModule(ModGovernorJobs.GOVERNOR_WORK_MODULE);
-        if (module == null || module.getAssignedCitizen().isEmpty()) {
-            player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.none_hired"));
-            return 0;
-        }
-
-        ICitizenData current = module.getAssignedCitizen().get(0);
-        module.removeCitizen(current);
-        player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.fired", current.getName()));
-        return 1;
+        GovernorManager.FireResult result = GovernorManager.fireGovernor(colony);
+        return switch (result.status()) {
+            case NO_TOWN_HALL -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.no_town_hall"));
+                yield 0;
+            }
+            case NONE_HIRED -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.none_hired"));
+                yield 0;
+            }
+            case FIRED -> {
+                player.sendSystemMessage(Component.translatable("com.colonygovernor.cmd.fired", result.citizenName()));
+                yield 1;
+            }
+        };
     }
 }

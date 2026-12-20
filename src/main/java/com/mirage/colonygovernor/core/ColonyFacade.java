@@ -17,7 +17,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Point d'entree unique vers l'API MineColonies pour la lecture de l'etat, les permissions, les messages
@@ -31,6 +34,29 @@ public final class ColonyFacade {
     /** Cle stable "dimension#id" : les ids de colonie sont propres a chaque dimension. */
     public static String keyOf(IColony colony) {
         return colony.getDimension().location() + "#" + colony.getID();
+    }
+
+    public static long gameTime(IColony colony) {
+        return colony.getWorld() != null ? colony.getWorld().getGameTime() : 0L;
+    }
+
+    /** Copie defensive de toutes les colonies connues du gestionnaire MineColonies. */
+    public static List<IColony> allColonies() {
+        var manager = IMinecoloniesAPI.getInstance().getColonyManager();
+        if (manager == null) {
+            return List.of();
+        }
+        return new ArrayList<>(manager.getAllColonies());
+    }
+
+    public static Set<String> activeColonyKeys() {
+        Set<String> keys = new HashSet<>();
+        for (IColony colony : allColonies()) {
+            if (colony != null) {
+                keys.add(keyOf(colony));
+            }
+        }
+        return keys;
     }
 
     public static IColony colonyAt(ServerPlayer player) {
@@ -53,7 +79,7 @@ public final class ColonyFacade {
                 vacant,
                 colony.getOverallHappiness(),
                 colony.isColonyUnderAttack(),
-                colony.getWorld().getGameTime()
+                gameTime(colony)
         );
     }
 
@@ -81,24 +107,32 @@ public final class ColonyFacade {
 
     /** Reglage "Auto Worker Hiring" de l'hotel de ville (vrai = MineColonies embauche seul). */
     public static boolean isNativeAutoHiring(IColony colony) {
-        BoolSetting setting = colony.getSettings().getSetting(BuildingTownHall.AUTO_HIRING_MODE);
+        var settings = colony.getSettings();
+        if (settings == null) {
+            return false;
+        }
+        BoolSetting setting = settings.getSetting(BuildingTownHall.AUTO_HIRING_MODE);
         return setting != null && setting.getValue();
     }
 
     /** @return true si la valeur a change. */
     public static boolean setNativeAutoHiring(IColony colony, boolean enabled) {
-        BoolSetting setting = colony.getSettings().getSetting(BuildingTownHall.AUTO_HIRING_MODE);
+        var settings = colony.getSettings();
+        if (settings == null) {
+            return false;
+        }
+        BoolSetting setting = settings.getSetting(BuildingTownHall.AUTO_HIRING_MODE);
         if (setting == null || setting.getValue() == enabled) {
             return false;
         }
         setting.trigger(); // inverse la valeur booleenne
-        if (colony.getSettings() instanceof AbstractBuildingModule module) {
+        if (settings instanceof AbstractBuildingModule module) {
             module.markDirty();
         }
         return true;
     }
 
-    /** Nombre de postes reglés sur "Automatic" par batiment : MineColonies les remplit seul quoi qu'il arrive. */
+    /** Nombre de postes regles sur "Automatic" par batiment : MineColonies les remplit seul quoi qu'il arrive. */
     public static int countNativeAutoModules(IColony colony) {
         int count = 0;
         for (IBuilding building : colony.getServerBuildingManager().getBuildings().values()) {

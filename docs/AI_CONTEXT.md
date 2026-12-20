@@ -18,7 +18,8 @@ ce fichier prime : tout y est vérifié sur le jar fourni.
 |---|---|
 | `ColonyGovernorMod` | Entrée du mod, enregistrements, `ServerStoppedEvent` → `GovernorRuntime.clear()` |
 | `ModGovernorJobs` | Job `governor`, module de bâtiment (ajouté à l'hôtel de ville après coup), sons, compétences |
-| `JobGovernor`, `EntityAIWorkGovernor` | Job et IA du citoyen ; l'IA appelle `GovernorEngine.runCycle` |
+| `JobGovernor`, `EntityAIWorkGovernor` | Job et IA du citoyen (maintien à l'hôtel de ville ; les cycles tournent via `GovernorServerTicker`) |
+| `GovernorServerTicker` | Tick serveur (`ServerTickEvent.END`) : lance `GovernorEngine.runCycle` toutes les `workIntervalSeconds` s pour chaque colonie avec Gouverneur assigné |
 | `GovernorManager` | Lecture/écriture de l'état de la colonie : niveau, chômeurs, postes vacants, affectation |
 | `GovernorSavedData` | Sauvegarde par colonie (clé `dimension#id`) : niveau d'autonomie, embauche native coupée |
 | `GovernorConfig` | Config serveur (`defaultAutonomy`, `maxActionsPerCycle`, `proposalLifetimeSeconds`, `maxPendingProposals`, `takeOverNativeHiring`, `excludedBuildings`) |
@@ -114,3 +115,31 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   Cause établie dans le jar : embauche native de MineColonies (`WorkerBuildingModule.onColonyTick` / `BuildingUtils.canAutoHire`).
   Correctif v0.3.1 : `takeOverNativeHiring`, `ColonyFacade.set/isNativeAutoHiring`, avertissement dans `/governor status`.
   Non vérifié en jeu : la bascule du réglage se propage-t-elle bien à l'affichage client de l'hôtel de ville ?
+- 2026-12-20 (Gemini) : correctifs P1 (v0.3.2) suite à la relecture critique du socle.
+  Fichiers modifiés : `ColonyGovernorMod.java`, `GovernorManager.java`, `GovernorSavedData.java`, `GovernorCommands.java`, `core/ColonyFacade.java`, `core/GovernorEngine.java`, `core/GovernorRuntime.java`, `core/WorkforcePolicy.java`, `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Décisions :
+  1. `ColonyFacade` : garde `null` sur `colony.getSettings()`, helper `gameTime(colony)` protégé contre `world == null`, `activeColonyKeys()` via `getAllColonies()`.
+  2. `GovernorManager` : `getLevel()` retourne `OFF` en fallback sécurisé ; `findVacancies()` et `assignToBuilding()` filtrent `!building.isBuilt() || building.getBuildingLevel() <= 0` ; `applyNativeHiringPolicy()` ne pose le flag `nativeSuppressed` que si `setNativeAutoHiring()` a effectivement basculé ; `hireGovernor()`/`fireGovernor()` centralisés ici (§4.1) avec vérification explicite `module.getModuleMax() <= 0` avant `isFull()`.
+  3. `WorkforcePolicy` : une action par bâtiment vacant (clé `building:<posLong>`) au lieu d'une action globale unique, permettant un vrai respect de `maxActionsPerCycle` et des refus/approbations granulaires.
+  4. `GovernorEngine` : `budget` (AUTO) et `done` (APPROVED) ne sont comptabilisés que si `execute()` retourne `> 0` ; les propositions obsolètes approuvées sont journalisées `EXPIRED` et signalées clairement.
+  5. `GovernorRuntime` : purge périodique des colonies supprimées (`pruneStale`) pour éviter toute fuite mémoire en multijoueur.
+  6. `GovernorSavedData` : fallback `fromId` sur `defaultAutonomy` protégé par `GovernorConfig.SERVER_SPEC.isLoaded()`.
+  7. `GovernorCommands` : `/governor mode advise` affiche immédiatement `advise_warning` si l'embauche native ou des bâtiments en `Automatic` restent actifs.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini (environnement sans Forge/jar local).
+  - Vérification `researchRequirement` sur `IAssignsJob`/`WorkerBuildingModule` non ajoutée faute de signature vérifiée dans le jar (`javap` requis).
+  - Propagation client du `BoolSetting.trigger()` sur l'hôtel de ville et gestion des modules individuels en `HiringMode.AUTO` (`setHiringMode` non vérifié) toujours à confirmer via `/governor status` en jeu.
+  Prochaine étape recommandée : lancer `./gradlew build` + tester `/governor mode advise` et `/governor status` en jeu, puis passer à P2 (v0.4-A : `WindowGovernor` + `SimpleChannel` + mixin durci).
+- 2026-12-20 (Gemini) : P4 / v0.4-C (tick serveur indépendant de l'entité) + 2 correctifs suite aux tests en jeu (`ADVISE` fonctionne via `/governor run`, mais ne se déclenchait pas tout seul).
+  Fichiers créés/modifiés : `GovernorServerTicker.java` (nouveau), `ColonyGovernorMod.java`, `EntityAIWorkGovernor.java`, `GovernorManager.java`, `GovernorCommands.java`, `core/ColonyFacade.java`, `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Décisions :
+  1. `GovernorServerTicker` : écoute `TickEvent.ServerTickEvent` (`Phase.END`) toutes les `workIntervalSeconds * 20` ticks, parcourt `ColonyFacade.allColonies()` (filtré sur `ServerLevel`), exécute `GovernorEngine.runCycle(colony)` pour toute colonie ayant un Gouverneur assigné (`GovernorManager.getAssignedGovernor`), même si le chunk est déchargé.
+  2. XP conditionnelle : `GovernorManager.awardGovernorExperience()` utilise `ICitizenData.getEntity()` pour ne donner de l'XP que si l'entité est chargée et vivante.
+  3. Zéro double exécution : l'appel à `GovernorEngine.runCycle` a été retiré de `EntityAIWorkGovernor` (l'IA garde uniquement le déplacement/présence du citoyen à l'hôtel de ville).
+  4. Correctif bâtiment niveau 0 : `GovernorManager.isEligibleBuilding()` autorise désormais la Cabane de Bâtisseur niveau 0 (`isBuilderBuilding`) afin qu'elle puisse recruter un Builder pour se construire.
+  5. Diagnostic : `/governor status` affiche maintenant le Gouverneur assigné (ou indique qu'il n'y en a pas) ; le texte `advise_warning` précise de laisser les bâtiments sur **Default** (et non Manual).
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini (environnement sans Forge/jar local).
+  - Signature exacte de `ICitizenData.getEntity()` (supposée `Optional<AbstractEntityCitizen>`) et sécurité thread/état de `IColonyManager.getAllColonies()` côté serveur non vérifiées via `javap` sur le jar local.
+  - À tester en jeu : embaucher un Gouverneur (`/governor hire`), passer en `ADVISE`, attendre `workIntervalSeconds` (15 s) sans lancer `/governor run` et vérifier que la proposition arrive automatiquement (y compris en s'éloignant de la colonie).
+  Prochaine étape recommandée : valider ce build en jeu, commiter sur Git, puis attaquer P2 (v0.4-A : fenêtre `WindowGovernor` + réseau `SimpleChannel` + mixin durci).

@@ -43,5 +43,10 @@
   "com.colonygovernor.state.on": "§aON",
   "com.colonygovernor.state.off": "§cOFF",
   "com.colonygovernor.cmd.status_native": "§7MineColonies auto-hiring: §f%s §7| Buildings set to Automatic: §f%s",
-  "com.colonygovernor.cmd.advise_warning": "§eADVISE only sees vacancies that MineColonies has not already filled. Turn off 'Auto Worker Hiring' in the Town Hall settings and set buildings to Default or Manual."
+  "com.colonygovernor.cmd.advise_warning": "§eADVISE only sees vacancies that MineColonies has not already filled. Turn off 'Auto Worker Hiring' in the Town Hall settings and keep buildings on Default (Manual/Locked buildings are ignored by the Governor).",
+  "com.colonygovernor.cmd.town_hall_level": "§cTown Hall must be at least level %s to hire a Governor.",
+  "com.colonygovernor.cmd.approved_noop": "§eProposal(s) cleared, but nothing needed to be changed anymore.",
+  "com.colonygovernor.policy.workforce_building": "Assign up to %s unemployed citizen(s) to %s.",
+  "com.colonygovernor.cmd.status_governor": "§7Assigned Governor: §a%s §7(auto-cycles active)",
+  "com.colonygovernor.cmd.status_governor_none": "§7Assigned Governor: §cNone §7(automatic cycles paused; use /governor hire)"
 }
