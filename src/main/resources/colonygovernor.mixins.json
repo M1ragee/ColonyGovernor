@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.mirage.colonygovernor.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "colonygovernor.refmap.json",
+  "mixins": [],
+  "client": [
+    "TownHallWindowMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

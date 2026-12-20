@@ -1,0 +1,142 @@
+package com.mirage.colonygovernor.core;
+
+import com.minecolonies.api.colony.IColony;
+import com.mirage.colonygovernor.ColonyGovernorMod;
+import com.mirage.colonygovernor.GovernorConfig;
+import com.mirage.colonygovernor.GovernorManager;
+import com.mirage.colonygovernor.core.ColonyRuntime.LogKind;
+import com.mirage.colonygovernor.core.ColonyRuntime.Proposal;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Boucle observer -> decider -> agir, avec les trois niveaux d'autonomie. */
+public final class GovernorEngine {
+
+    /** Pour ajouter une fonction au Gouverneur : creer une GovernorPolicy et l'ajouter ici. */
+    private static final List<GovernorPolicy> POLICIES = List.of(
+            new WorkforcePolicy()
+    );
+
+    private GovernorEngine() {
+    }
+
+    private static long lifetimeTicks() {
+        return GovernorConfig.SERVER.proposalLifetimeSeconds.get() * 20L;
+    }
+
+    /** @return le nombre de changements appliques (toujours 0 en mode ADVISE ou OFF). */
+    public static int runCycle(IColony colony) {
+        AutonomyLevel level = GovernorManager.getLevel(colony);
+        if (level == AutonomyLevel.OFF) {
+            return 0;
+        }
+
+        ColonyRuntime runtime = GovernorRuntime.of(colony);
+        long now = colony.getWorld().getGameTime();
+        runtime.expire(now, lifetimeTicks());
+
+        GovernorManager.syncNativeHiring(colony);
+
+        ColonyState state = ColonyFacade.snapshot(colony);
+        List<GovernorAction> actions = new ArrayList<>();
+        for (GovernorPolicy policy : POLICIES) {
+            try {
+                actions.addAll(policy.evaluate(colony, state));
+            } catch (RuntimeException e) {
+                ColonyGovernorMod.LOGGER.error("[Colony Governor] Policy '{}' failed", policy.id(), e);
+            }
+        }
+        actions.sort((a, b) -> Integer.compare(b.priority(), a.priority()));
+
+        int budget = GovernorConfig.SERVER.maxActionsPerCycle.get();
+        int changes = 0;
+        for (GovernorAction action : actions) {
+            if (budget <= 0) {
+                break;
+            }
+            if (level == AutonomyLevel.AUTO) {
+                changes += execute(colony, runtime, action, LogKind.EXECUTED);
+                budget--;
+            } else if (propose(colony, runtime, action)) {
+                budget--;
+            }
+        }
+        return changes;
+    }
+
+    private static int execute(IColony colony, ColonyRuntime runtime, GovernorAction action, LogKind kind) {
+        long now = colony.getWorld().getGameTime();
+        try {
+            int changes = action.executor().execute(colony);
+            // En automatique on n'ecrit au journal que si quelque chose a vraiment change.
+            if (changes > 0 || kind == LogKind.APPROVED) {
+                runtime.log(now, kind, action.description());
+            }
+            return changes;
+        } catch (RuntimeException e) {
+            ColonyGovernorMod.LOGGER.error("[Colony Governor] Action '{}:{}' failed",
+                    action.policyId(), action.dedupKey(), e);
+            runtime.log(now, LogKind.FAILED, action.description());
+            return 0;
+        }
+    }
+
+    private static boolean propose(IColony colony, ColonyRuntime runtime, GovernorAction action) {
+        long now = colony.getWorld().getGameTime();
+        Proposal proposal = runtime.propose(action, now, GovernorConfig.SERVER.maxPendingProposals.get());
+        if (proposal == null) {
+            return false;
+        }
+        runtime.log(now, LogKind.PROPOSED, action.description());
+
+        MutableComponent button = Component.translatable("com.colonygovernor.msg.approve_button")
+                .withStyle(style -> style.withClickEvent(
+                        new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/governor approve " + proposal.id())));
+        ColonyFacade.notifyOfficers(colony, Component.translatable(
+                "com.colonygovernor.msg.proposal", colony.getName(), proposal.id(), action.description()
+        ).append(" ").append(button));
+        return true;
+    }
+
+    /** @param id numero de la proposition, ou -1 pour toutes. @return le nombre de propositions approuvees. */
+    public static int approve(IColony colony, int id) {
+        ColonyRuntime runtime = GovernorRuntime.of(colony);
+        runtime.expire(colony.getWorld().getGameTime(), lifetimeTicks());
+
+        int done = 0;
+        for (Proposal proposal : targets(runtime, id)) {
+            runtime.remove(proposal.id());
+            execute(colony, runtime, proposal.action(), LogKind.APPROVED);
+            done++;
+        }
+        return done;
+    }
+
+    /** @param id numero de la proposition, ou -1 pour toutes. @return le nombre de propositions refusees. */
+    public static int reject(IColony colony, int id) {
+        ColonyRuntime runtime = GovernorRuntime.of(colony);
+        long now = colony.getWorld().getGameTime();
+        runtime.expire(now, lifetimeTicks());
+
+        int done = 0;
+        for (Proposal proposal : targets(runtime, id)) {
+            runtime.remove(proposal.id());
+            runtime.suppress(proposal.action(), now + lifetimeTicks());
+            runtime.log(now, LogKind.REJECTED, proposal.action().description());
+            done++;
+        }
+        return done;
+    }
+
+    private static List<Proposal> targets(ColonyRuntime runtime, int id) {
+        if (id < 0) {
+            return runtime.pending();
+        }
+        Proposal proposal = runtime.find(id);
+        return proposal == null ? List.of() : List.of(proposal);
+    }
+}
