@@ -18,14 +18,18 @@ ce fichier prime : tout y est vérifié sur le jar fourni.
 |---|---|
 | `ColonyGovernorMod` | Entrée du mod, enregistrements, `ServerStoppedEvent` → `GovernorRuntime.clear()` |
 | `ModGovernorJobs` | Job `governor`, module de bâtiment (ajouté à l'hôtel de ville après coup), sons, compétences |
-| `JobGovernor`, `EntityAIWorkGovernor` | Job et IA du citoyen ; l'IA appelle `GovernorEngine.runCycle` |
+| `JobGovernor`, `EntityAIWorkGovernor` | Job et IA du citoyen (maintien à l'hôtel de ville ; les cycles tournent via `GovernorServerTicker`) |
+| `GovernorServerTicker` | Tick serveur (`ServerTickEvent.END`) : lance `GovernorEngine.runCycle` toutes les `workIntervalSeconds` s pour chaque colonie avec Gouverneur assigné |
 | `GovernorManager` | Lecture/écriture de l'état de la colonie : niveau, chômeurs, postes vacants, affectation |
 | `GovernorSavedData` | Sauvegarde par colonie (clé `dimension#id`) : niveau d'autonomie, embauche native coupée |
 | `GovernorConfig` | Config serveur (`defaultAutonomy`, `maxActionsPerCycle`, `proposalLifetimeSeconds`, `maxPendingProposals`, `takeOverNativeHiring`, `excludedBuildings`) |
 | `GovernorCommands` | `/governor mode|status|run|proposals|approve|reject|log|toggle|hire|fire` |
-| `mixin/TownHallWindowMixin` | Bouton sur la page principale de l'hôtel de ville (ouvre `WindowHireWorker`) |
+| `mixin/TownHallWindowMixin` | Bouton sur `WindowMainPage` (capture `BuildingTownHall.View` dans `<init>`, `require = 0`) ouvrant `WindowGovernor` |
+| `network/GovernorNetwork`, `RequestStatePacket`, `StateResponsePacket`, `GovernorActionPacket`, `OpenGovernorPacket`, `RequestOpenColonyPacket` | Canal `SimpleChannel` dédié (`colonygovernor:main`, protocole `3`) ; colonie ciblée par `dimension` + `id`, permissions revérifiées serveur |
+| `ModGovernorItems`, `item/GovernorLedgerItem` | Item « Registre du Gouverneur » (onglet créatif, recette, liaison NBT dimension+id, ouverture à distance) |
+| `client/WindowGovernor`, `client/ClientGovernorBridge`, `client/ClientGovernorEvents` | Fenêtre BlockUI, pont client isolé (mémoire de dernière colonie), `KeyMapping` (`G` par défaut) et nettoyage à la déconnexion |
 | `core/GovernorEngine` | Boucle observer → décider → agir (`runCycle`, `approve`, `reject`) |
-| `core/GovernorPolicy`, `GovernorAction` | Une politique **lit** l'état et renvoie des actions ; elle ne modifie rien dans `evaluate()` |
+| `core/GovernorPolicy`, `GovernorAction` | Une politique **lit** l'état et renvoie des actions (avec `detailTitle`/`detailTarget`/`detailReason` pour les cartes UI) ; elle ne modifie rien dans `evaluate()` |
 | `core/WorkforcePolicy` | Première politique : affecter les chômeurs aux postes vacants |
 | `core/ColonyState`, `ColonyRuntime`, `GovernorRuntime` | Instantané de la colonie ; propositions et journal (transitoires, non sauvegardés) |
 | `core/ColonyFacade` | **Seul point d'accès** à MineColonies pour état, permissions, messages, embauche native |
@@ -69,6 +73,13 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   On passe donc par un bouton ajouté au mixin qui ouvre **notre propre** fenêtre BlockUI (modèles XML : `assets/minecolonies/gui/layouthuts/*.xml`).
 - Les messages de MineColonies (ex. `HireFireMessage extends AbstractBuildingServerMessage`) passent par **son** canal réseau.
   Pour nos paquets : un `SimpleChannel` propre au mod.
+- Vérifié au `javap` (MineColonies 1.1.1323 / BlockUI 1.0.194) :
+  - `WindowMainPage(BuildingTownHall.View)` extends `AbstractWindowTownHall` extends `AbstractBuildingMainWindow<ITownHallView>`.
+  - `IColonyView` expose `getDimension()` (`ResourceKey<Level>`), `getID()`, `getName()`.
+  - `BOWindow(ResourceLocation)`, `open()`, `close()`, `onOpened()`, `onClosed()`.
+  - `ScrollingList` expose `setDataProvider(IntSupplier, ScrollingList.IPaneUpdater)`, `refreshElementPanes()`, `setEmptyText(MutableComponent)`.
+  - `ButtonImage` expose `setImage(ResourceLocation, boolean)`, `setSize(int, int)`. `Text extends AbstractTextElement`.
+  - Dans un XML BlockUI, un attribut `label="cle"` sans `$(...)` est affiché littéralement (non traduit). Préférer `btn.setText(Component.translatable("cle"))` côté Java (vérifié sur `TownHallWindowMixin`).
 - Les `ModuleProducer` ont un ID runtime attribué dans l'ordre de création, qui doit coïncider entre client et serveur
   → **ne pas ajouter de nouveaux modules de bâtiment** si on peut l'éviter ; dépendance `minecolonies` avec `ordering="AFTER"` dans `mods.toml`.
 
@@ -114,3 +125,112 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   Cause établie dans le jar : embauche native de MineColonies (`WorkerBuildingModule.onColonyTick` / `BuildingUtils.canAutoHire`).
   Correctif v0.3.1 : `takeOverNativeHiring`, `ColonyFacade.set/isNativeAutoHiring`, avertissement dans `/governor status`.
   Non vérifié en jeu : la bascule du réglage se propage-t-elle bien à l'affichage client de l'hôtel de ville ?
+- 2026-12-20 (Gemini) : correctifs P1 (v0.3.2) suite à la relecture critique du socle.
+  Fichiers modifiés : `ColonyGovernorMod.java`, `GovernorManager.java`, `GovernorSavedData.java`, `GovernorCommands.java`, `core/ColonyFacade.java`, `core/GovernorEngine.java`, `core/GovernorRuntime.java`, `core/WorkforcePolicy.java`, `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Décisions :
+  1. `ColonyFacade` : garde `null` sur `colony.getSettings()`, helper `gameTime(colony)` protégé contre `world == null`, `activeColonyKeys()` via `getAllColonies()`.
+  2. `GovernorManager` : `getLevel()` retourne `OFF` en fallback sécurisé ; `findVacancies()` et `assignToBuilding()` filtrent `!building.isBuilt() || building.getBuildingLevel() <= 0` ; `applyNativeHiringPolicy()` ne pose le flag `nativeSuppressed` que si `setNativeAutoHiring()` a effectivement basculé ; `hireGovernor()`/`fireGovernor()` centralisés ici (§4.1) avec vérification explicite `module.getModuleMax() <= 0` avant `isFull()`.
+  3. `WorkforcePolicy` : une action par bâtiment vacant (clé `building:<posLong>`) au lieu d'une action globale unique, permettant un vrai respect de `maxActionsPerCycle` et des refus/approbations granulaires.
+  4. `GovernorEngine` : `budget` (AUTO) et `done` (APPROVED) ne sont comptabilisés que si `execute()` retourne `> 0` ; les propositions obsolètes approuvées sont journalisées `EXPIRED` et signalées clairement.
+  5. `GovernorRuntime` : purge périodique des colonies supprimées (`pruneStale`) pour éviter toute fuite mémoire en multijoueur.
+  6. `GovernorSavedData` : fallback `fromId` sur `defaultAutonomy` protégé par `GovernorConfig.SERVER_SPEC.isLoaded()`.
+  7. `GovernorCommands` : `/governor mode advise` affiche immédiatement `advise_warning` si l'embauche native ou des bâtiments en `Automatic` restent actifs.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini (environnement sans Forge/jar local).
+  - Vérification `researchRequirement` sur `IAssignsJob`/`WorkerBuildingModule` non ajoutée faute de signature vérifiée dans le jar (`javap` requis).
+  - Propagation client du `BoolSetting.trigger()` sur l'hôtel de ville et gestion des modules individuels en `HiringMode.AUTO` (`setHiringMode` non vérifié) toujours à confirmer via `/governor status` en jeu.
+  Prochaine étape recommandée : lancer `./gradlew build` + tester `/governor mode advise` et `/governor status` en jeu, puis passer à P2 (v0.4-A : `WindowGovernor` + `SimpleChannel` + mixin durci).
+- 2026-12-20 (Gemini) : P4 / v0.4-C (tick serveur indépendant de l'entité) + 2 correctifs suite aux tests en jeu (`ADVISE` fonctionne via `/governor run`, mais ne se déclenchait pas tout seul).
+  Fichiers créés/modifiés : `GovernorServerTicker.java` (nouveau), `ColonyGovernorMod.java`, `EntityAIWorkGovernor.java`, `GovernorManager.java`, `GovernorCommands.java`, `core/ColonyFacade.java`, `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Décisions :
+  1. `GovernorServerTicker` : écoute `TickEvent.ServerTickEvent` (`Phase.END`) toutes les `workIntervalSeconds * 20` ticks, parcourt `ColonyFacade.allColonies()` (filtré sur `ServerLevel`), exécute `GovernorEngine.runCycle(colony)` pour toute colonie ayant un Gouverneur assigné (`GovernorManager.getAssignedGovernor`), même si le chunk est déchargé.
+  2. XP conditionnelle : `GovernorManager.awardGovernorExperience()` utilise `ICitizenData.getEntity()` pour ne donner de l'XP que si l'entité est chargée et vivante.
+  3. Zéro double exécution : l'appel à `GovernorEngine.runCycle` a été retiré de `EntityAIWorkGovernor` (l'IA garde uniquement le déplacement/présence du citoyen à l'hôtel de ville).
+  4. Correctif bâtiment niveau 0 : `GovernorManager.isEligibleBuilding()` autorise désormais la Cabane de Bâtisseur niveau 0 (`isBuilderBuilding`) afin qu'elle puisse recruter un Builder pour se construire.
+  5. Diagnostic : `/governor status` affiche maintenant le Gouverneur assigné (ou indique qu'il n'y en a pas) ; le texte `advise_warning` précise de laisser les bâtiments sur **Default** (et non Manual).
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini (environnement sans Forge/jar local).
+  - Signature exacte de `ICitizenData.getEntity()` (supposée `Optional<AbstractEntityCitizen>`) et sécurité thread/état de `IColonyManager.getAllColonies()` côté serveur non vérifiées via `javap` sur le jar local.
+  - À tester en jeu : embaucher un Gouverneur (`/governor hire`), passer en `ADVISE`, attendre `workIntervalSeconds` (15 s) sans lancer `/governor run` et vérifier que la proposition arrive automatiquement (y compris en s'éloignant de la colonie).
+  Prochaine étape recommandée : valider ce build en jeu, commiter sur Git, puis attaquer P2 (v0.4-A : fenêtre `WindowGovernor` + réseau `SimpleChannel` + mixin durci).
+- 2026-12-20 (Gemini) : P2 / v0.4-A (fenêtre de gestion `WindowGovernor` + réseau `SimpleChannel` + mixin durci + UX propositions).
+  Fichiers créés :
+  - `network/GovernorNetwork.java`, `network/RequestStatePacket.java`, `network/StateResponsePacket.java`, `network/GovernorActionPacket.java`
+  - `client/WindowGovernor.java`, `client/ClientGovernorBridge.java`
+  - `assets/colonygovernor/gui/window_governor.xml`
+  - `assets/colonygovernor/textures/gui/{governor_bg,btn_normal,btn_active,btn_green,btn_red}.png`
+  Fichiers modifiés :
+  - `ColonyGovernorMod.java` (enregistrement `GovernorNetwork.register()` dans `onCommonSetup`)
+  - `core/ColonyFacade.java` (ajout `colonyById(ResourceLocation, int)` via `getColonyByDimension`)
+  - `core/WorkforcePolicy.java` (traduction du nom de bâtiment via `Component.translatable`)
+  - `core/GovernorEngine.java` (ajout du bouton cliquable `[Reject]` à côté de `[Approve]` dans le chat)
+  - `mixin/TownHallWindowMixin.java` (suppression de toute réflexion : capture `BuildingTownHall.View` sur `<init>`, `require = 0`, ouvre `WindowGovernor`)
+  - `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Décisions :
+  1. `TownHallWindowMixin` capture `BuildingTownHall.View` directement depuis le constructeur vérifié `WindowMainPage(BuildingTownHall.View)` au lieu d'utiliser la réflexion ou un `@Shadow` non vérifié sur la superclasse `AbstractBuildingMainWindow`.
+  2. Le code client (`WindowGovernor`, `ClientGovernorBridge`) est isolé derrière `DistExecutor.unsafeRunWhenOn(Dist.CLIENT, ...)` dans `StateResponsePacket`.
+  3. Toutes les actions réseau (`SET_MODE`, `APPROVE`, `REJECT`, `RUN_CYCLE`, `HIRE`, `FIRE`) revérifient `ColonyFacade.canManage(colony, player)` côté serveur puis renvoient immédiatement un `StateResponsePacket` à jour.
+  4. Les noms de bâtiments dans `WorkforcePolicy` utilisent `Component.translatable(buildingName)` afin d'afficher le vrai nom traduit au lieu de la clé brute.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini.
+  - Attributs XML BlockUI (`<text>`, `<buttonimage>`, `<list>`, `<box>`) et méthodes héritées `Pane.setEnabled(boolean)` / `AbstractTextElement.setText(Component)` supposés conformes à BlockUI 1.0.194 (non inspectés par `javap` sur `Pane`/`AbstractTextElement`).
+  - Test serveur dédié (`Dist.DEDICATED_SERVER`) non exécuté.
+  Tests en jeu restants :
+  1. Ouvrir l'Hôtel de Ville, cliquer sur le bouton « Governor » → vérifier que `WindowGovernor` s'ouvre avec le bon nom, le mode surligné et les stats.
+  2. Basculer entre OFF / ADVISE / AUTO depuis la fenêtre et vérifier le changement de surbrillance + statut embauche native.
+  3. En ADVISE, vérifier que les propositions affichent le vrai nom du bâtiment, que Yes / No / Approve All fonctionnent, et que le journal défilant se met à jour.
+  4. Tester Run Cycle, Hire, Fire et `[Reject]` dans le chat.
+  Prochaine étape recommandée : compiler et tester P2 en jeu, commiter sur Git, puis attaquer P3 (v0.4-B : item « Registre du Gouverneur » + touche clavier optionnelle).
+- 2026-12-20 (Gemini) : correctif v0.4-A.1 (libellés bruts sur les boutons de `WindowGovernor`).
+  Retours test en jeu utilisateur sur v0.4-A : compilation OK ; ouverture, bascule de modes, propositions (Yes/No/Approve All, journal, `[Reject]`) et boutons Hire/Fire/Refresh/Close fonctionnels ; seuls les libellés de boutons affichaient les clés brutes `com.colonygovernor.gui.*`.
+  Cause : les attributs XML `label="com.colonygovernor.gui.*"` de `window_governor.xml` n'étaient pas traduits par BlockUI (pas de syntaxe `$(...)` et pas de `setText` côté Java).
+  Fichiers modifiés : `client/WindowGovernor.java`, `assets/colonygovernor/gui/window_governor.xml`, `docs/AI_CONTEXT.md`.
+  Correctif : `label=""` dans le XML (conserve `textcolor="white"`) + `btn.setText(Component.translatable(labelKey))` côté Java dans `bindButton()` et `updateProposalRow()`.
+  Hypothèses NON VÉRIFIÉES : vérification visuelle des 11 boutons en jeu après extraction.
+  Prochaine étape recommandée : vérifier les libellés en jeu, commiter sur Git, puis passer à P3 (v0.4-B : item « Registre du Gouverneur » + touche clavier optionnelle).
+- 2026-12-20 (Gemini) : P3 / v0.4-B (item « Registre du Gouverneur » + ouverture à distance + raccourci clavier).
+  Fichiers créés :
+  - `ModGovernorItems.java` (`DeferredRegister<Item>` + `DeferredRegister<CreativeModeTab>`)
+  - `item/GovernorLedgerItem.java` (NBT `ColonyDimension` + `ColonyId` + `ColonyName`, infobulle, éclat enchanté quand lié, clic droit pour lier / ouvrir, Shift+clic droit dans une colonie pour relier)
+  - `network/OpenGovernorPacket.java` (serveur → client : mémorise la colonie et ouvre éventuellement `WindowGovernor`)
+  - `network/RequestOpenColonyPacket.java` (client → serveur : revérifie existence et `MANAGE_HUTS` avant d'ouvrir via raccourci clavier)
+  - `client/ClientGovernorEvents.java` (`@Mod.EventBusSubscriber` `Dist.CLIENT` : `KeyMapping` `G`, `TickEvent.ClientTickEvent`, purge sur `ClientPlayerNetworkEvent.LoggingOut`)
+  - `assets/colonygovernor/models/item/governor_ledger.json`, `assets/colonygovernor/textures/item/governor_ledger.png`
+  - `data/colonygovernor/recipes/governor_ledger.json` (recette : 1 livre + 3 pépites d'or + 1 plume).
+  Fichiers modifiés :
+  - `ColonyGovernorMod.java` (enregistrement `ModGovernorJobs` + `ModGovernorItems`, log `v0.4-B`)
+  - `network/GovernorNetwork.java` (protocole `2`, ajout `OpenGovernorPacket` et `RequestOpenColonyPacket`)
+  - `client/ClientGovernorBridge.java` (mémorisation de la dernière colonie liée + repli sur l'inventaire pour un Registre lié + `clearLastColony`)
+  - `client/WindowGovernor.java` (met à jour la dernière colonie mémorisée à l'ouverture et à réception du nom)
+  - `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Décisions :
+  1. Le serveur pilote la liaison et l'ouverture via `OpenGovernorPacket` (vérifie systématiquement l'existence de la colonie et `MANAGE_HUTS` avant d'ouvrir `WindowGovernor`).
+  2. La touche clavier (`G`, `KeyConflictContext.IN_GAME`) est strictement isolée dans `client/ClientGovernorEvents` (`value = Dist.CLIENT`) et purge la colonie mémorisée à la déconnexion.
+  3. Protocole réseau incrémenté à `"2"` pour éviter tout désaccord silencieux d'IDs de paquets.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini (environnement sans Forge local).
+  - Test serveur dédié (`Dist.DEDICATED_SERVER`) non exécuté.
+  Tests en jeu restants :
+  1. Crafter le Registre du Gouverneur (ou le prendre dans l'onglet créatif « Colony Governor »).
+  2. Clic droit dans la colonie → vérifier la liaison NBT, l'éclat sur l'item et l'infobulle.
+  3. S'éloigner hors de la colonie → clic droit → vérifier l'ouverture de `WindowGovernor` et la gestion complète.
+  4. Tester la touche `G` (y compris après relancement du jeu avec le Registre dans l'inventaire).
+  5. Tester sur une colonie supprimée ou sans permission `MANAGE_HUTS` (si possible en multijoueur).
+  Prochaine étape recommandée : valider v0.4-B en jeu, commiter sur Git (clôture de la v0.4 « Contrôle » !), puis lancer P5 (exploration `javap` des API MineColonies pour la v0.5 « Plan »).
+- 2026-12-20 (Gemini) : v0.4-B.1 (cartes de propositions détaillées + fenêtre `WindowGovernor` compacte `308×218`).
+  Retours utilisateur : dans « Pending Proposals », impossible de voir clairement quel bâtiment/bloc est visé (texte long tronqué dans `226×16`), qui est proposé et pourquoi ; fenêtre `360×246` jugée trop grande.
+  Fichiers modifiés/créés :
+  - `core/GovernorAction.java` (ajout `detailTitle`, `detailTarget`, `detailReason` + constructeur 5 args rétrocompatible)
+  - `GovernorManager.java` (ajout `CandidatePreview`, `BuildingVacancyPlan`, `buildVacancyPlans()` en lecture seule, tri déterministe par compétence puis nom, `assignToBuilding(colony, pos, preferredNames)` pour honorer les citoyens affichés en proposition avec repli automatique)
+  - `core/WorkforcePolicy.java` (propositions structurées en 3 lignes : bâtiment + niveau + coords, candidat(s) + compétence, raison claire dont cas Cabane de Bâtisseur L0 ; description texte/chat également enrichie)
+  - `network/GovernorNetwork.java` (protocole passé à `"3"`)
+  - `network/StateResponsePacket.java` (`ProposalView(id, title, target, reason)`, vérifié sans `getString()` serveur)
+  - `client/WindowGovernor.java` (liaison des 3 lignes `proposalTitle`/`proposalWho`/`proposalWhy`, boutons compacts `OK`/`X`, couleurs contrastées `state_on`/`state_off` sur parchemin)
+  - `assets/colonygovernor/gui/window_governor.xml` (`308×218`, ~24 % plus compacte, cartes `32px` à 3 lignes avec `scale="0.8"`, boutons `OK`/`X`)
+  - `assets/colonygovernor/textures/gui/{governor_bg,btn_normal,btn_active,btn_green,btn_red,btn_small_green,btn_small_red}.png`
+  - `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+  Hypothèses NON VÉRIFIÉES (compilation + jeu à faire côté utilisateur) :
+  - Compilation `./gradlew build` non exécutée par Gemini.
+  - Attribut XML `scale="0.8"` sur `<text>` dans BlockUI 1.0.194 non vérifié par `javap` sur `AbstractTextElement` (les hauteurs de ligne `9px` / boîtes `32px` restent dimensionnées pour éviter tout chevauchement même à `scale="1.0"`).
+  - Rendu visuel final des textures 1:1 et des boutons `OK`/`X` à confirmer en jeu (notamment à GUI scale 2, 3 et 4).
+  Prochaine étape recommandée : compiler et tester en jeu, commiter sur Git, puis lancer P5 (`javap` des API construction/ressources/entrepôt avant la v0.5 « Plan »).

@@ -34,6 +34,12 @@ public class GovernorSavedData extends SavedData {
     public GovernorSavedData() {
     }
 
+    private static AutonomyLevel defaultLevel() {
+        return GovernorConfig.SERVER_SPEC.isLoaded()
+                ? GovernorConfig.SERVER.defaultAutonomy.get()
+                : AutonomyLevel.AUTO;
+    }
+
     public static GovernorSavedData get(ServerLevel level) {
         ServerLevel overworld = level.getServer().overworld();
         return overworld.getDataStorage().computeIfAbsent(
@@ -45,10 +51,11 @@ public class GovernorSavedData extends SavedData {
 
     public static GovernorSavedData load(CompoundTag tag) {
         GovernorSavedData data = new GovernorSavedData();
+        AutonomyLevel fallback = defaultLevel();
 
         CompoundTag modesTag = tag.getCompound(KEY_MODES);
         for (String key : modesTag.getAllKeys()) {
-            data.modes.put(key, AutonomyLevel.fromId(modesTag.getString(key), AutonomyLevel.AUTO));
+            data.modes.put(key, AutonomyLevel.fromId(modesTag.getString(key), fallback));
         }
 
         ListTag suppressed = tag.getList(KEY_NATIVE_SUPPRESSED, Tag.TAG_STRING);
@@ -84,7 +91,7 @@ public class GovernorSavedData extends SavedData {
     }
 
     public AutonomyLevel getLevel(IColony colony) {
-        return modes.getOrDefault(ColonyFacade.keyOf(colony), GovernorConfig.SERVER.defaultAutonomy.get());
+        return modes.getOrDefault(ColonyFacade.keyOf(colony), defaultLevel());
     }
 
     public void setLevel(IColony colony, AutonomyLevel level) {

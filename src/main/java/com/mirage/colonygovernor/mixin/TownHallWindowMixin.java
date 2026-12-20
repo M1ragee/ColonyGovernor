@@ -2,9 +2,10 @@ package com.mirage.colonygovernor.mixin;
 
 import com.ldtteam.blockui.controls.ButtonImage;
 import com.ldtteam.blockui.views.BOWindow;
-import com.minecolonies.api.colony.buildings.views.IBuildingView;
-import com.minecolonies.core.client.gui.WindowHireWorker;
+import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.core.client.gui.townhall.WindowMainPage;
+import com.minecolonies.core.colony.buildings.workerbuildings.BuildingTownHall;
+import com.mirage.colonygovernor.client.WindowGovernor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import org.spongepowered.asm.mixin.Mixin;
@@ -13,28 +14,33 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import java.lang.reflect.Field;
-
 @Mixin(value = WindowMainPage.class, remap = false)
 public abstract class TownHallWindowMixin {
 
     @Unique
-    private static final String GOVERNOR_BTN_ID = "colonygovernor_hire_btn";
+    private static final String GOVERNOR_BTN_ID = "colonygovernor_manage_btn";
 
-    @Inject(method = "onOpened", at = @At("TAIL"))
+    @Unique
+    private BuildingTownHall.View colonygovernor$townHallView;
+
+    @Inject(method = "<init>", at = @At("TAIL"), require = 0)
+    private void colonygovernor$captureTownHallView(BuildingTownHall.View building, CallbackInfo ci) {
+        this.colonygovernor$townHallView = building;
+    }
+
+    @Inject(method = "onOpened", at = @At("TAIL"), require = 0)
     private void colonygovernor$addGovernorButton(CallbackInfo ci) {
         BOWindow window = (BOWindow) (Object) this;
-        if (window.findPaneByID(GOVERNOR_BTN_ID) != null) {
+        if (window.findPaneByID(GOVERNOR_BTN_ID) != null || colonygovernor$townHallView == null) {
             return;
         }
 
-        IBuildingView townHallView = colonygovernor$findBuildingView(this);
-        if (townHallView == null) {
+        IColonyView colony = colonygovernor$townHallView.getColony();
+        if (colony == null) {
             return;
         }
 
-        // Anchored to bottom-right inside the Town Hall main page to avoid overlapping top headers/tabs.
-        int btnWidth = 116;
+        int btnWidth = 90;
         int btnHeight = 20;
         int posX = Math.max(12, window.getWidth() - btnWidth - 18);
         int posY = Math.max(12, window.getHeight() - btnHeight - 22);
@@ -48,32 +54,12 @@ public abstract class TownHallWindowMixin {
                 "textures/gui/builderhut/builder_button_medium_large.png"
         ), false);
         button.setText(Component.translatable("com.colonygovernor.gui.manage_governor"));
-        button.setHandler(btn -> new WindowHireWorker(
-                townHallView.getColony(),
-                townHallView.getPosition()
+        button.setHandler(btn -> new WindowGovernor(
+                colony.getDimension().location(),
+                colony.getID(),
+                colony.getName()
         ).open());
 
         window.addChild(button);
-    }
-
-    @Unique
-    private static IBuildingView colonygovernor$findBuildingView(Object target) {
-        Class<?> current = target.getClass();
-        while (current != null && current != Object.class) {
-            for (Field field : current.getDeclaredFields()) {
-                if (IBuildingView.class.isAssignableFrom(field.getType())) {
-                    try {
-                        field.setAccessible(true);
-                        Object value = field.get(target);
-                        if (value instanceof IBuildingView view) {
-                            return view;
-                        }
-                    } catch (IllegalAccessException ignored) {
-                    }
-                }
-            }
-            current = current.getSuperclass();
-        }
-        return null;
     }
 }

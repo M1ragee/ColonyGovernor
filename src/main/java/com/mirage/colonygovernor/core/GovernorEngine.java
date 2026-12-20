@@ -36,7 +36,7 @@ public final class GovernorEngine {
         }
 
         ColonyRuntime runtime = GovernorRuntime.of(colony);
-        long now = colony.getWorld().getGameTime();
+        long now = ColonyFacade.gameTime(colony);
         runtime.expire(now, lifetimeTicks());
 
         GovernorManager.syncNativeHiring(colony);
@@ -59,8 +59,11 @@ public final class GovernorEngine {
                 break;
             }
             if (level == AutonomyLevel.AUTO) {
-                changes += execute(colony, runtime, action, LogKind.EXECUTED);
-                budget--;
+                int applied = execute(colony, runtime, action, LogKind.EXECUTED);
+                if (applied > 0) {
+                    changes += applied;
+                    budget--;
+                }
             } else if (propose(colony, runtime, action)) {
                 budget--;
             }
@@ -69,12 +72,13 @@ public final class GovernorEngine {
     }
 
     private static int execute(IColony colony, ColonyRuntime runtime, GovernorAction action, LogKind kind) {
-        long now = colony.getWorld().getGameTime();
+        long now = ColonyFacade.gameTime(colony);
         try {
             int changes = action.executor().execute(colony);
-            // En automatique on n'ecrit au journal que si quelque chose a vraiment change.
-            if (changes > 0 || kind == LogKind.APPROVED) {
+            if (changes > 0) {
                 runtime.log(now, kind, action.description());
+            } else if (kind == LogKind.APPROVED) {
+                runtime.log(now, LogKind.EXPIRED, action.description());
             }
             return changes;
         } catch (RuntimeException e) {
@@ -86,32 +90,36 @@ public final class GovernorEngine {
     }
 
     private static boolean propose(IColony colony, ColonyRuntime runtime, GovernorAction action) {
-        long now = colony.getWorld().getGameTime();
+        long now = ColonyFacade.gameTime(colony);
         Proposal proposal = runtime.propose(action, now, GovernorConfig.SERVER.maxPendingProposals.get());
         if (proposal == null) {
             return false;
         }
         runtime.log(now, LogKind.PROPOSED, action.description());
 
-        MutableComponent button = Component.translatable("com.colonygovernor.msg.approve_button")
+        MutableComponent approveButton = Component.translatable("com.colonygovernor.msg.approve_button")
                 .withStyle(style -> style.withClickEvent(
                         new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/governor approve " + proposal.id())));
+        MutableComponent rejectButton = Component.translatable("com.colonygovernor.msg.reject_button")
+                .withStyle(style -> style.withClickEvent(
+                        new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/governor reject " + proposal.id())));
         ColonyFacade.notifyOfficers(colony, Component.translatable(
                 "com.colonygovernor.msg.proposal", colony.getName(), proposal.id(), action.description()
-        ).append(" ").append(button));
+        ).append(" ").append(approveButton).append(" ").append(rejectButton));
         return true;
     }
 
-    /** @param id numero de la proposition, ou -1 pour toutes. @return le nombre de propositions approuvees. */
+    /** @param id numero de la proposition, ou -1 pour toutes. @return le nombre de propositions appliquees avec effet. */
     public static int approve(IColony colony, int id) {
         ColonyRuntime runtime = GovernorRuntime.of(colony);
-        runtime.expire(colony.getWorld().getGameTime(), lifetimeTicks());
+        runtime.expire(ColonyFacade.gameTime(colony), lifetimeTicks());
 
         int done = 0;
         for (Proposal proposal : targets(runtime, id)) {
             runtime.remove(proposal.id());
-            execute(colony, runtime, proposal.action(), LogKind.APPROVED);
-            done++;
+            if (execute(colony, runtime, proposal.action(), LogKind.APPROVED) > 0) {
+                done++;
+            }
         }
         return done;
     }
@@ -119,7 +127,7 @@ public final class GovernorEngine {
     /** @param id numero de la proposition, ou -1 pour toutes. @return le nombre de propositions refusees. */
     public static int reject(IColony colony, int id) {
         ColonyRuntime runtime = GovernorRuntime.of(colony);
-        long now = colony.getWorld().getGameTime();
+        long now = ColonyFacade.gameTime(colony);
         runtime.expire(now, lifetimeTicks());
 
         int done = 0;
