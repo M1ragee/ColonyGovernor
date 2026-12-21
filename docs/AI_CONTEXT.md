@@ -25,7 +25,7 @@ ce fichier prime : tout y est vérifié sur le jar fourni.
 | `GovernorConfig` | Config serveur (`defaultAutonomy`, `maxActionsPerCycle`, `proposalLifetimeSeconds`, `maxPendingProposals`, `takeOverNativeHiring`, `excludedBuildings`) |
 | `GovernorCommands` | `/governor mode|status|plan|blockers|stock|housing|run|proposals|approve|reject|log|toggle|hire|fire` |
 | `mixin/TownHallWindowMixin` | Bouton sur `WindowMainPage` (capture `BuildingTownHall.View` dans `<init>`, `require = 0`) ouvrant `WindowGovernor` |
-| `network/GovernorNetwork`, `RequestStatePacket`, `StateResponsePacket`, `GovernorActionPacket`, `GovernorSettingsPacket`, `OpenGovernorPacket`, `RequestOpenColonyPacket` | Canal `SimpleChannel` dédié (`colonygovernor:main`, protocole `7`) ; colonie ciblée par `dimension` + `id`, permissions revérifiées serveur |
+| `network/GovernorNetwork`, `RequestStatePacket`, `StateResponsePacket`, `GovernorActionPacket`, `GovernorSettingsPacket`, `OpenGovernorPacket`, `RequestOpenColonyPacket` | Canal `SimpleChannel` dédié (`colonygovernor:main`, protocole `11`) ; colonie ciblée par `dimension` + `id`, permissions revérifiées serveur |
 | `plan/ColonyPlan`, `plan/ColonyPlanManager`, `plan/ColonyPlanEvaluator` | Plan de colonie JSON de datapack (`data/colonygovernor/plans/default.json`), priorités de recrutement et suivi d'étapes |
 | `ModGovernorItems`, `item/GovernorLedgerItem` | Item « Registre du Gouverneur » (onglet créatif, recette, liaison NBT dimension+id, ouverture à distance) |
 | `client/WindowGovernor`, `client/ClientGovernorBridge`, `client/ClientGovernorEvents` | Fenêtre BlockUI, pont client isolé (mémoire de dernière colonie), `KeyMapping` (`G` par défaut) et nettoyage à la déconnexion |
@@ -339,3 +339,109 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   - `network/GovernorNetwork.java` (protocole `"7"`, enregistrement `GovernorSettingsPacket`), `network/StateResponsePacket.java` (données complètes des 5 onglets).
   - `client/WindowGovernor.java`, `assets/colonygovernor/gui/window_governor.xml` (`336×238`, 5 onglets : Général, Plan & Propositions, Stocks & Logistique, Citoyens & Coaching, Journal & Messages), `assets/colonygovernor/textures/gui/governor_bg.png`.
   - `ColonyGovernorMod.java` (log `v0.8` + reset `NotificationInbox` / `PassiveCoachingManager` au `ServerStoppedEvent`), `assets/colonygovernor/lang/en_us.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-21 (Gemini) : v0.9 « Architecte, Coaching +Stats, Fiche Métier, Diagnostics, Talents, Surveillance Vitale & Localiser ».
+  Signatures vérifiées au `javap` utilisateur sur `minecolonies-1.20.1-1.1.1323-snapshot.jar` :
+  - `ICitizenSkillHandler` (`getLevel`, `incrementLevel`, `addXpToSkill`), `Skill` (11 constantes), `IJob` (`isGuard`, `getWorkModule`, `assignTo`), `IRegisteredStructureManager` (`addNewBuilding`, `canPlaceAt`).
+  - `JobWindowCitizen(ICitizenDataView)` extends `AbstractWindowCitizen` (`protected final IColonyView colony; protected final ICitizenDataView citizen;`).
+  Fichiers créés :
+  - `mixin/JobWindowCitizenMixin.java`, `client/ClientCoachingCache.java` (affiche le bonus de stats + XP directement sur la fiche métier native du travailleur, synchronisé via `StateResponsePacket`).
+  - `core/ColonyDiagnostics.java` (diagnostics Couriers, Builders, Vitals et bloqueurs localisés + alertes anti-spam).
+  - `core/ArchitectPolicy.java` (escalade niveau Builder L1→L5 + auto-placement des huttes manquantes du Plan sur terrain plat libre avec aperçu des coordonnées et switch `Auto-Pose`).
+  - `core/TalentSwapPolicy.java` (échange intelligent de talents comparant les vraies stats de base hors bonus temporaire ; `adviseOnly() == true`).
+  - `core/VitalSurveillancePolicy.java` (priorité urgente 10 sur Restaurant/Ferme/Hôpital/Gardes en cas d'alerte vitale).
+  - `network/LocateTargetPacket.java` (Glowing 15s + balise particules + coordonnées exactes pour citoyens et bâtiments).
+  - `assets/colonygovernor/textures/gui/btn_townhall_governor.png`, `btn_locate.png`.
+  Fichiers modifiés :
+  - `colonygovernor.mixins.json` (ajout `JobWindowCitizenMixin`), `mixin/TownHallWindowMixin.java` (refonte DA parchemin/sceau doré + encre brun foncé `#2B1D0E`).
+  - `core/PassiveCoachingManager.java` (Option 2 : bonus direct `+1` à `+10` via `incrementLevel` + XP ciblé `addXpToSkill` + retrait propre au changement de poste/désactivation/`ServerStoppingEvent`).
+  - `core/StockTracker.java` (entrepôts uniquement, détection par tags Minecraft/Forge avec `EARTH` & `FUEL` + top 10 ressources primaires individuelles et tendances/min).
+  - `core/GovernorEngine.java`, `ColonyGovernorMod.java` (log `v0.9` + `ServerStoppingEvent` → `revertAllColonies()`), `network/GovernorNetwork.java` (protocole `"8"`), `network/GovernorSettingsPacket.java` (`TOGGLE_AUTO_PLACE`), `network/StateResponsePacket.java`, `client/WindowGovernor.java`, `assets/colonygovernor/gui/window_governor.xml`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : v0.9.1 « Vrai Architecte Blueprint, Plaintes Bonheur, Chaînes d'Artisans, Outils Facilitateurs, Quêtes de Réquisition & Stats Citoyen Sync ».
+  Signatures vérifiées au `javap` utilisateur sur `minecolonies-1.20.1-1.1.1323-snapshot.jar` + `structurize-1.20.1-1.0.826.jar` :
+  - `ICivilianData.markDirty(int)`, `MainWindowCitizen.onOpened()`, `CitizenWindowUtils.updateJobPage(ICitizenDataView, JobWindowCitizen, IColonyView)`.
+  - `ICitizenHappinessHandler` (`getModifier`), `IHappinessModifier.getFactor(ICitizenData)`, `HappinessConstants` (`SECURITY`, `HOMELESSNESS`, `HEALTH`, `FOOD`).
+  - `IColony.isCoordInColony(Level, BlockPos)`, `IColony.getStructurePack()`, `IBuilding.isGuardBuildingNear()`, `IBuilding.calculateCorners()`, `IBuildingContainer.getTileEntity()`.
+  - `AbstractTileEntityColonyBuilding` (`setStructurePack`, `setBlueprintPath`, `setSchematicName`, `setMirror`, `getSchematicCorners`, `setSchematicCorners`).
+  - `StructurePacks` (`hasPack`, `getStructurePack`, `findBlueprint`, `getBlueprint`), `StructurePackMeta.getSubPath(Path)`, `Blueprint` (`getSizeX/Y/Z`, `getPrimaryBlockOffset`, `getName`).
+  Fichiers créés :
+  - `core/GovernorTools.java` (détection des outils Clipboard / Resource Scroll / Build Tool en facilitateurs non bloquants + helpers survie `countItem`/`consumeItem`/`depositItem`).
+  - `core/BlueprintArchitect.java` (résolution dynamique du vrai Blueprint Structurize dans le Structure Pack actif, vrais noms traduits de blocs MineColonies, vérification stricte `isCoordInColony` des 4 coins + collisions 3D sur `getSchematicCorners()` + marge 4 blocs, pose survie avec liaison pack/blueprint/corners et lancement réel du chantier).
+  - `core/ProductionChainAnalyzer.java` (résolution dynamique des requêtes bloquées via registre Forge & tags vers les artisans manquants : Forgeron, Scierie, Tailleur de pierre, Fonderie, Archerie, Cuisine).
+  - `core/GovernorQuestManager.java` & `network/DeliverQuestPacket.java` (quêtes de réquisition dynamiques avec auto-complétion via Entrepôt/Hôtel de Ville ou bouton « Livrer » en 1 clic donnant +15 XP au Gouverneur).
+  - `mixin/MainWindowCitizenMixin.java`, `mixin/CitizenWindowUtilsMixin.java`, `textures/gui/btn_deliver.png`.
+  Fichiers modifiés :
+  - `core/PassiveCoachingManager.java` (ajout `citizen.markDirty(0)` pour synchronisation immédiate des stats boostées côté client).
+  - `core/ColonyDiagnostics.java` (ajout `HappinessComplaints` + couverture garde réelle `isGuardBuildingNear`).
+  - `core/ArchitectPolicy.java` (piloté dynamiquement par Plaintes Bonheur + Chaînes d'Artisans + Plan, via `BlueprintArchitect` et `GovernorQuestManager`).
+  - `core/GovernorEngine.java`, `ColonyGovernorMod.java` (log `v0.9.1`), `colonygovernor.mixins.json`, `mixin/JobWindowCitizenMixin.java`, `network/GovernorNetwork.java` (protocole `"9"`), `network/StateResponsePacket.java`, `client/WindowGovernor.java`, `gui/window_governor.xml`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : correctif v0.9.2 (vrai BlueprintPath vérifié + ISchematicProvider + Arbre de recherche Université + nettoyage huttes fantômes).
+  Cause du crash `StringIndexOutOfBoundsException: begin 0, end -1, length 0` dans `WorkOrderBuilding.create(WorkOrderBuilding.java:65)` établie par `javap -c` :
+  `WorkOrderBuilding.create` appelle `IBuilding.getBlueprintPath()` et manipule `".blueprint"`. En v0.9.1, seul le `TileEntity` recevait le chemin (et `blueprintPath` pouvait être `""` si le nom de fichier différait dans le pack).
+  Signatures vérifiées au `javap` :
+  - `ISchematicProvider` (`setStructurePack(String)`, `setBlueprintPath(String)`, `setIsMirrored(boolean)`, `setCorners(BlockPos, BlockPos)`, `markDirty()`).
+  - `IResearchManager.getResearchEffectIdFrom(Block)`, `IResearchEffectManager.getEffectStrength(ResourceLocation)`, `IGlobalResearchTree.getInstance().hasResearchEffect(ResourceLocation)`.
+  - `Blueprint` (`getBlockState(BlockPos)` / `m_8055_`, `getPrimaryBlockOffset()`, `getFilePath()`, `getFileName()`), `StructurePacks.findBlueprint(String, Predicate<Blueprint>)`.
+  Fichiers modifiés :
+  - `core/BlueprintArchitect.java` (scan dynamique du pack par bloc primaire de hutte, auto-vérification `StructurePacks.getBlueprint(pack, path) != null`, liaison complète sur `ISchematicProvider` + rollback propre en cas d'échec, `isUnlockedByResearch`, `cleanupGhostHuts` qui retire proprement les anciennes huttes L0 sans `.blueprint` et rend le bloc au stock).
+  - `core/ProductionChainAnalyzer.java` (fix regex `\d`/`\s` + indicateur `lockedByResearch`).
+  - `core/ArchitectPolicy.java` (filtre strict sur l'arbre de recherche Université + proposition automatique de l'Université quand un bâtiment utile est verrouillé).
+  - `core/GovernorQuestManager.java` (interdit et purge toute quête de bloc de hutte verrouillé par recherche).
+  - `core/GovernorEngine.java`, `ColonyGovernorMod.java`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : correctif v0.9.3 (équilibrage multi-Bâtisseurs + réaction automatique aux Couriers/Builders surchargés).
+  Signatures vérifiées au `javap` sur `AbstractBuildingStructureBuilder` : `hasWorkOrder()`, `getWorkOrder()`.
+  Causes identifiées :
+  1. `ColonyFacade.findBuilderForUpgrade()` choisissait toujours le premier Builder de niveau suffisant sans vérifier s'il était occupé, empilant tous les `WorkOrder` sur le même Builder pendant que le second restait inactif.
+  2. `ArchitectPolicy.collectDynamicNeeds()` n'exploitait pas encore `ColonyDiagnostics.inspectCouriers()` ni `inspectBuilders()` pour proposer une nouvelle Courier's Hut / un upgrade Entrepôt / une nouvelle Builder's Hut.
+  Fichiers modifiés :
+  - `core/ColonyFacade.java` (`findBuilderForUpgrade` sélectionne uniquement un Builder libre le plus proche ou retourne `BlockPos.ZERO` ; `findFreeBuilders` vérifie aussi `!builder.hasWorkOrder()` ; ajout `findQueuedWorkOrdersOnBusyBuilders` et `reassignBuilderToWorkOrder` sans jamais interrompre un chantier en cours).
+  - `core/ConstructionPolicy.java` (choix du Builder libre le plus proche compatible + rééquilibrage des `WorkOrder` empilés en file d'attente vers tout Builder libre).
+  - `core/ArchitectPolicy.java` (propose automatiquement une nouvelle Courier's Hut si capacité Entrepôt disponible, sinon un upgrade Entrepôt ou Courier's Hut ; propose une Builder's Hut supplémentaire si la file est saturée).
+  - `ColonyGovernorMod.java`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : **v1.0.0** « Gouverneur Intendant-Architecte Complet » (protocole `11`).
+  Signatures vérifiées au `javap` utilisateur :
+  - `ChunkDataHelper` (`claimBuildingChunks(IColony, boolean, BlockPos, int, Tuple<BlockPos, BlockPos>)`, `claimColonyChunks(Level, boolean, int, BlockPos)`, `canClaimChunksInRange(Level, BlockPos, int)`).
+  - `IBuilding` (`createPickupRequest(int, boolean)`, `getHandlers()`, `getModules()`, `requiresResourceForBuilding(ItemStack)` via `AbstractBuildingStructureBuilder`).
+  - `AbstractBuildingStructureBuilder.getNeededResources()` (`Map<String, BuildingBuilderResource>` : `getName`, `getAvailable`, `getMissingFromPlayer`, `getAmountInDelivery`).
+  - `IInteractionResponseHandler` (`getInquiry`, `isValid`, `getPriority`, `getId`, `getType`).
+  - `ICraftingBuildingModule` (`isRecipeCompatible`, `getFirstRecipe`, `canRecipeBeAdded`, `addRecipe`, `getId`), `IColonyManager.getCompatibilityManager()`, `IColonyManager.getRecipeManager()`, `IRecipeStorage`, `IGenericRecipe`.
+  Fichiers ajoutés :
+  - `core/OverloadBoostManager.java` (boost auto Speed + Haste sur Builders quand Couriers/Builders surchargés ou colonie attaquée, durée/niveau indexés sur INT+KNO).
+  - `core/RoadBuilder.java` (pathfinding A* borné en surface posant des chemins naturels `Blocks.DIRT_PATH`, préférence pour les chemins existants, évite eau/lave/falaises/bâtiments/cultures).
+  - `core/CitizenPulseMonitor.java` (lecture de toutes les interactions/bulles citoyens via lookup réflectif caché, modificateurs de bonheur `VALID_HAPPINESS_MODIFIERS` et saturation des racks).
+  - `core/StockReliefPolicy.java` (requête `createPickupRequest(10, true)` + transfert critique du surplus inutilisé vers l'Entrepôt sans toucher aux matériaux requis).
+  - `core/ResourceScrollReader.java` (lecture réelle façon Resource Scroll sur `BuildingBuilder.getNeededResources()`, réquisitions exactes avec l'outil).
+  - `core/RecipeTeachingManager.java` & `core/RecipeTeachingPolicy.java` (détection de recettes Crafting/Smelting/MineColonies et apprentissage via `ICraftingBuildingModule.addRecipe(token)` avec adaptateur réflectif caché pour `RecipeStorage.builder` / `IRecipeManager` ; propose l'upgrade de l'artisan si slots pleins).
+  - `network/GovernorV1SettingsPacket.java` (`TOGGLE_AUTO_PATHS`, `TOGGLE_AUTO_CLAIM`, `BUILD_PATHS_NOW`).
+  Fichiers modifiés :
+  - `GovernorConfig.java` (section `v1` : `maxCoachingBonus=25`, `enableOverloadBoost`, `autoClaimChunks`, `maxAutoClaimDistanceChunks=8`, `autoBuildPaths`, `pathWidth=2`, `enableAutoRecipeTeaching`, `enableStockRelief`, `rackSaturationPercent=75`).
+  - `GovernorSavedData.java` (persistance complète par colonie : `coachingEnabled`, `autoPlaceEnabled`, `autoPathsEnabled`, `autoClaimEnabled`, `quests`).
+  - `core/PassiveCoachingManager.java` (courbe rebalancée `+1` à `+25` à 99/99, configurable).
+  - `core/ColonyFacade.java` (`boostWorkerEffects`), `core/BlueprintArchitect.java` (`PlacementCandidate`, Passe 2 d'auto-claim sécurisé sans conflit avec une autre colonie, lancement `RoadBuilder.connectBuilding` après pose), `core/ArchitectPolicy.java`, `core/GovernorQuestManager.java`, `core/GovernorEngine.java`, `ColonyGovernorMod.java`, `network/GovernorNetwork.java` (protocole `"10"`), `network/StateResponsePacket.java` (rétrocompatible `ClientCoachingCache`), `client/WindowGovernor.java`, `gui/window_governor.xml`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : **v1.0.1** (correctif nouveau monde : Auto-Pose active par défaut sans blocage Build Tool + prérequis Builder's Hut L1 strict + fix lambda `final nextFloor`).
+  Causes identifiées dans `v1.0.0` :
+  1. `ArchitectPolicy.isAutoPlaceEnabled()` et `GovernorSavedData.syncFromDiskIfNeeded()` initialisaient `autoPlaceEnabled` à `false` par défaut, et `GovernorEngine` exigeait `tools.hasBuildTool()` dans le coffre de la colonie (transformant le Build Tool en blocage au lieu de facilitateur) → le Gouverneur créait des propositions même en mode `AUTO`.
+  2. `ArchitectPolicy.collectDynamicNeeds()` évaluait les plaintes/logistique/chaînes/plan et `GovernorQuestManager` créait des réquisitions `hut:*` même quand `ColonyFacade.highestBuilderLevel(colony) == 0`, demandant des bâtiments impossibles à construire sans Cabane de Bâtisseur L1 ; en plus, `needs` n'était pas trié par priorité décroissante.
+  Fichiers modifiés :
+  - `GovernorConfig.java` (ajout `v1.autoPlaceBuildings = true`).
+  - `GovernorSavedData.java` (`defaultAutoPlace()` basé sur la config).
+  - `core/GovernorEngine.java` (retrait du blocage `&& tools.hasBuildTool()` ; le Build Tool reste un facilitateur de rayon/précision).
+  - `core/ArchitectPolicy.java` (`defaultAutoPlace()`, garde `maxBuilderLevel <= 0` ne proposant/demandant que `builder` s'il n'y en a pas encore, tri de `needs` par priorité décroissante).
+  - `core/GovernorQuestManager.java` (fix `final int nextFloor = maxId`, interdit et purge toute quête `hut:*` autre que `hut:builder` tant que `highestBuilderLevel <= 0`).
+  - `ColonyGovernorMod.java`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : **v1.0.2** (patch global cumulatif sur v1.0.0 : détection fiable Bâtisseur/Courier/Entrepôt/Garde, fin des faux diagnostics, Auto-Pose ON par défaut, prérequis Builder L1, fix lambda, routes L1+, saturation & regex L1).
+  Bugs corrigés :
+  1. **Faux Couriers (« OK » avec 0 Courier) & Entrepôt L0 compté** : `ColonyDiagnostics.inspectCouriers` affichait `OK` quand `builtCouriers == 0 && warehouseCount == 0` → ajout de `diag.courier_none` (`Aucun (0)`). `ColonyFacade.inspectWarehouses` comptait `warehouses.size()` au lieu des seuls Entrepôts bâtis L1+.
+  2. **Bâtisseur non détecté** : `ColonyDiagnostics.inspectBuilders`, `ArchitectPolicy`, `OverloadBoostManager`, `PassiveCoachingManager` et `ConstructionPolicy.canBuildLevel` ne testaient que `getSchematicName().contains("builder")` (cassé dès que le style/pack nomme le schéma autrement) et ne distinguaient pas un Bâtisseur L0 en construction → centralisation dans `ColonyFacade` (`isBuiltAndActive`, `isBuilderBuilding` via `instanceof BuildingBuilder`, `isCourierBuilding`, `isGuardBuilding`, `isWarehouseBuilding`) + ajout `diag.builder_building` + logs d'audit compacts `Courier audit` / `Builder audit`.
+  3. **Inclus de v1.0.1** : `v1.autoPlaceBuildings = true`, retrait du verrou `&& tools.hasBuildTool()` sur l'Auto-Pose, prérequis strict `highestBuilderLevel <= 0` dans `ArchitectPolicy` et `GovernorQuestManager` (plus fix `final int nextFloor = maxId;`), tri des besoins par priorité décroissante.
+  4. **Correctifs secondaires** : regex L1 `(?<!\d)1$` dans `BlueprintArchitect`, routes uniquement vers les bâtiments L1+ dans `RoadBuilder`, garde `totalSlots >= 9` sur la saturation Builder dans `CitizenPulseMonitor`, coaching uniquement sur L1+ dans `PassiveCoachingManager`.
+- 2026-12-22 (Gemini) : **v1.1.0** « Doctrines, Nomination, 8 Quartiers, Urbanisme Environnemental & Guide » (protocole `11`).
+  Fichiers ajoutés :
+  - `core/GovernorDoctrine.java` (5 personnalités `BUILDER`, `STEWARD`, `CAPTAIN`, `SCHOLAR`, `MAYOR` + `CUSTOM` avec 5 piliers `1..5`, multiplicateur de gardes, persistance).
+  - `core/ColonyDistricts.java` (8 quartiers, orientation automatique sur forêt/plaines sauvegardée par colonie, score urbanistique et vérifications environnementales : arbres pour le Bûcheron, plan d'eau contigu ≥ 36 blocs pour le Pêcheur, barycentre des zones non couvertes pour les Tours de Garde, proximité Entrepôt pour Couriers/Artisans).
+  - `network/GovernorDoctrinePacket.java` (`CYCLE_PRESET`, `SET_PRESET`, `CYCLE_WEIGHT`, `HIRE_CITIZEN`).
+  Fichiers modifiés :
+  - `core/ColonyFacade.java` (`listGovernorCandidates`, `hireSpecificGovernor`, `countChildren`, `countBuiltByKey`).
+  - `core/BlueprintArchitect.java` (catalogue complet des bâtiments MineColonies + placement scoré sur 24 candidats via `ColonyDistricts`).
+  - `core/ArchitectPolicy.java` (socle de départ immuable `Bâtisseur N1 -> Bûcheron -> Mine`, démographie naturelle `Résidences -> Enfants -> École -> Bibliothèque` sans forcer la Taverne, sécurité par quartier -> Quartier Militaire `Caserne / Archerie / Combat Academy`, pondération par Doctrine).
+  - `GovernorSavedData.java` (persistance `doctrines`, `customWeights`, `districtAngles`).
+  - `network/GovernorNetwork.java` (protocole `"11"`), `network/StateResponsePacket.java`, `client/WindowGovernor.java`, `gui/window_governor.xml` (6ᵉ onglet Guide `?`, sélecteur de Doctrine, 5 boutons piliers Custom, panneau de Nomination citoyen), `ColonyGovernorMod.java`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.

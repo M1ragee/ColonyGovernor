@@ -25,6 +25,18 @@ public class GovernorConfig {
         public final ForgeConfigSpec.IntValue maxPendingProposals;
         public final ForgeConfigSpec.BooleanValue takeOverNativeHiring;
 
+        // v1.0 settings
+        public final ForgeConfigSpec.IntValue maxCoachingBonus;
+        public final ForgeConfigSpec.BooleanValue enableOverloadBoost;
+        public final ForgeConfigSpec.BooleanValue autoPlaceBuildings;
+        public final ForgeConfigSpec.BooleanValue autoClaimChunks;
+        public final ForgeConfigSpec.IntValue maxAutoClaimDistanceChunks;
+        public final ForgeConfigSpec.BooleanValue autoBuildPaths;
+        public final ForgeConfigSpec.IntValue pathWidth;
+        public final ForgeConfigSpec.BooleanValue enableAutoRecipeTeaching;
+        public final ForgeConfigSpec.BooleanValue enableStockRelief;
+        public final ForgeConfigSpec.IntValue rackSaturationPercent;
+
         public Server(ForgeConfigSpec.Builder builder) {
             builder.push("governor");
 
@@ -59,6 +71,50 @@ public class GovernorConfig {
             takeOverNativeHiring = builder
                     .comment("In ADVISE mode, turn off MineColonies' own 'Auto Worker Hiring' town hall setting so that positions are not filled before the Governor can propose. It is restored when leaving ADVISE.")
                     .define("takeOverNativeHiring", true);
+
+            builder.pop();
+
+            builder.push("v1");
+
+            maxCoachingBonus = builder
+                    .comment("Maximum passive skill bonus granted by the Governor (scales with INT+KNO, reaching +25 at 99/99 with default formula).")
+                    .defineInRange("maxCoachingBonus", 25, 1, 50);
+
+            enableOverloadBoost = builder
+                    .comment("Automatically grant Speed (and Haste on Builders) when Couriers/Builders are overloaded or colony is under attack.")
+                    .define("enableOverloadBoost", true);
+
+            autoPlaceBuildings = builder
+                    .comment("Default Auto-Place setting for new colonies: in AUTO mode, place required hut blocks directly instead of only proposing. Build Tool in storage expands search radius and precision without blocking auto-placement.")
+                    .define("autoPlaceBuildings", true);
+
+            autoClaimChunks = builder
+                    .comment("Allow the Governor to claim missing colony chunks when a required building does not fit inside current borders.")
+                    .define("autoClaimChunks", true);
+
+            maxAutoClaimDistanceChunks = builder
+                    .comment("Maximum distance in chunks from the Town Hall for automatic chunk claiming.")
+                    .defineInRange("maxAutoClaimDistanceChunks", 8, 2, 20);
+
+            autoBuildPaths = builder
+                    .comment("Automatically carve natural Dirt Path roads connecting buildings using A* pathfinding.")
+                    .define("autoBuildPaths", true);
+
+            pathWidth = builder
+                    .comment("Width in blocks of automatically built Dirt Path roads.")
+                    .defineInRange("pathWidth", 2, 1, 3);
+
+            enableAutoRecipeTeaching = builder
+                    .comment("Allow the Governor to teach missing recipes to compatible built artisan buildings based on real demand.")
+                    .define("enableAutoRecipeTeaching", true);
+
+            enableStockRelief = builder
+                    .comment("Trigger courier pickup requests when worker/builder racks saturate, and move excess non-needed items to Warehouse when couriers are unavailable or overloaded.")
+                    .define("enableStockRelief", true);
+
+            rackSaturationPercent = builder
+                    .comment("Rack occupancy percentage threshold considered saturated for Builders.")
+                    .defineInRange("rackSaturationPercent", 75, 50, 98);
 
             builder.pop();
         }

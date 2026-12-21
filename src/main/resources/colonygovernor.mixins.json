@@ -6,7 +6,9 @@
   "refmap": "colonygovernor.refmap.json",
   "mixins": [],
   "client": [
-    "TownHallWindowMixin"
+    "TownHallWindowMixin",
+    "MainWindowCitizenMixin",
+    "CitizenWindowUtilsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

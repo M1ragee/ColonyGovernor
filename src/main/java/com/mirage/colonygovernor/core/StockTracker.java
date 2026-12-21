@@ -3,33 +3,54 @@ package com.mirage.colonygovernor.core;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.workerbuildings.IWareHouse;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraftforge.common.Tags;
 import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.registries.ForgeRegistries;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Suit les stocks agreges par categorie (bois, pierre, nourriture, metal) et estime
- * la tendance de production entre deux observations pour eviter de lancer des chantiers a vide.
+ * Suit les ressources primaires directement depuis les Entrepots (IWareHouse) via les vrais tags
+ * Minecraft/Forge (Bois, Pierre, Terre/Sable/Gravier, Combustible, Metal, Nourriture) ainsi que
+ * le detail des principaux materiaux primaires et leur tendance par minute.
  */
 public final class StockTracker {
 
     public enum Category {
         WOOD,
         STONE,
-        FOOD,
+        EARTH,
+        FUEL,
         METAL,
+        FOOD,
         OTHER
+    }
+
+    public record PrimaryItemStock(
+            String displayName,
+            Category category,
+            int count,
+            double ratePerMin
+    ) {
     }
 
     public record Snapshot(
             long tick,
             Map<Category, Integer> counts,
-            Map<Category, Double> ratePerMinute
+            Map<Category, Double> ratePerMinute,
+            Map<ResourceLocation, Integer> itemCounts,
+            List<PrimaryItemStock> topPrimaryItems
     ) {
         public int count(Category c) {
             return counts.getOrDefault(c, 0);
@@ -51,6 +72,10 @@ public final class StockTracker {
         for (Category c : Category.values()) {
             counts.put(c, 0);
         }
+
+        Map<ResourceLocation, Integer> itemCounts = new HashMap<>();
+        Map<ResourceLocation, String> itemNames = new HashMap<>();
+        Map<ResourceLocation, Category> itemCategories = new HashMap<>();
 
         List<IWareHouse> warehouses = colony.getServerBuildingManager().getWareHouses();
         if (warehouses != null) {
@@ -74,6 +99,15 @@ public final class StockTracker {
                         }
                         Category cat = categorize(stack);
                         counts.put(cat, counts.get(cat) + stack.getCount());
+
+                        if (cat != Category.OTHER) {
+                            ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
+                            if (id != null) {
+                                itemCounts.merge(id, stack.getCount(), Integer::sum);
+                                itemNames.putIfAbsent(id, stack.getHoverName().getString());
+                                itemCategories.putIfAbsent(id, cat);
+                            }
+                        }
                     }
                 }
             }
@@ -86,8 +120,9 @@ public final class StockTracker {
             rates.put(c, 0.0);
         }
 
+        double minutes = 0.0;
         if (prev != null && now > prev.tick()) {
-            double minutes = (now - prev.tick()) / 1200.0;
+            minutes = (now - prev.tick()) / 1200.0;
             if (minutes >= 0.05) {
                 for (Category c : Category.values()) {
                     double delta = counts.get(c) - prev.count(c);
@@ -96,7 +131,34 @@ public final class StockTracker {
             }
         }
 
-        Snapshot current = new Snapshot(now, Map.copyOf(counts), Map.copyOf(rates));
+        List<PrimaryItemStock> topItems = new ArrayList<>();
+        for (Map.Entry<ResourceLocation, Integer> entry : itemCounts.entrySet()) {
+            ResourceLocation id = entry.getKey();
+            int qty = entry.getValue();
+            double rate = 0.0;
+            if (prev != null && minutes >= 0.05) {
+                int oldQty = prev.itemCounts().getOrDefault(id, 0);
+                rate = (qty - oldQty) / minutes;
+            }
+            topItems.add(new PrimaryItemStock(
+                    itemNames.getOrDefault(id, id.getPath()),
+                    itemCategories.getOrDefault(id, Category.OTHER),
+                    qty,
+                    rate
+            ));
+        }
+        topItems.sort(Comparator.comparingInt(PrimaryItemStock::count).reversed());
+        if (topItems.size() > 10) {
+            topItems = new ArrayList<>(topItems.subList(0, 10));
+        }
+
+        Snapshot current = new Snapshot(
+                now,
+                Map.copyOf(counts),
+                Map.copyOf(rates),
+                Map.copyOf(itemCounts),
+                List.copyOf(topItems)
+        );
         LAST_SNAPSHOTS.put(key, current);
         return current;
     }
@@ -124,10 +186,54 @@ public final class StockTracker {
     }
 
     private static Category categorize(ItemStack stack) {
-        if (stack.isEdible()) {
+        if (stack.is(ItemTags.DIRT)
+                || stack.is(Tags.Items.SAND)
+                || stack.is(Tags.Items.GRAVEL)
+                || stack.is(Items.CLAY_BALL)
+                || stack.is(Items.CLAY)
+                || stack.is(Items.MUD)
+                || stack.is(Items.SOUL_SAND)
+                || stack.is(Items.SOUL_SOIL)) {
+            return Category.EARTH;
+        }
+        if (stack.is(ItemTags.COALS) || stack.is(Items.COAL_BLOCK) || stack.is(Items.BLAZE_ROD)) {
+            return Category.FUEL;
+        }
+        if (stack.is(ItemTags.LOGS)
+                || stack.is(ItemTags.PLANKS)
+                || stack.is(Tags.Items.RODS_WOODEN)
+                || stack.is(ItemTags.SAPLINGS)
+                || stack.is(ItemTags.WOODEN_SLABS)
+                || stack.is(ItemTags.WOODEN_STAIRS)) {
+            return Category.WOOD;
+        }
+        if (stack.is(Tags.Items.COBBLESTONE)
+                || stack.is(Tags.Items.STONE)
+                || stack.is(ItemTags.STONE_CRAFTING_MATERIALS)
+                || stack.is(ItemTags.STONE_BRICKS)
+                || stack.is(Tags.Items.SANDSTONE)
+                || stack.is(Tags.Items.NETHERRACK)) {
+            return Category.STONE;
+        }
+        if (stack.is(Tags.Items.INGOTS)
+                || stack.is(Tags.Items.RAW_MATERIALS)
+                || stack.is(Tags.Items.ORES)
+                || stack.is(Tags.Items.NUGGETS)
+                || stack.is(Tags.Items.GEMS)) {
+            return Category.METAL;
+        }
+        if (stack.isEdible() || stack.is(Tags.Items.CROPS) || stack.is(Tags.Items.SEEDS)) {
             return Category.FOOD;
         }
+
+        // Repli par nom pour objets moddes sans tag Forge
         String path = stack.getItem().toString().toLowerCase(Locale.ROOT);
+        if (path.contains("dirt") || path.contains("sand") || path.contains("gravel") || path.contains("clay")) {
+            return Category.EARTH;
+        }
+        if (path.contains("coal") || path.contains("charcoal")) {
+            return Category.FUEL;
+        }
         if (path.contains("log") || path.contains("planks") || path.contains("wood") || path.contains("stick")) {
             return Category.WOOD;
         }

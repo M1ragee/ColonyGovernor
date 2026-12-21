@@ -4,6 +4,7 @@ import com.minecolonies.api.colony.IColony;
 import com.mirage.colonygovernor.ColonyGovernorMod;
 import com.mirage.colonygovernor.GovernorConfig;
 import com.mirage.colonygovernor.GovernorManager;
+import com.mirage.colonygovernor.GovernorSavedData;
 import com.mirage.colonygovernor.core.ColonyRuntime.LogKind;
 import com.mirage.colonygovernor.core.ColonyRuntime.Proposal;
 import net.minecraft.network.chat.ClickEvent;
@@ -13,14 +14,18 @@ import net.minecraft.network.chat.MutableComponent;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Boucle observer -> decider -> agir, avec coaching passif permanent et notifications anti-spam. */
+/** Boucle observer -> decider -> agir (v1.0 : Coaching +25, Boost Surcharge, Claim Chunks, Routes Dirt Path, Pulse Citoyens, Racks, Resource Scroll, Recettes & Persistance). */
 public final class GovernorEngine {
 
-    /** Pour ajouter une fonction au Gouverneur : creer une GovernorPolicy et l'ajouter ici. */
     private static final List<GovernorPolicy> POLICIES = List.of(
             new WorkforcePolicy(),
             new ConstructionPolicy(),
-            new HousingPolicy()
+            new ArchitectPolicy(),
+            new StockReliefPolicy(),
+            new RecipeTeachingPolicy(),
+            new VitalSurveillancePolicy(),
+            new HousingPolicy(),
+            new TalentSwapPolicy()
     );
 
     private record PlannedAction(GovernorAction action, boolean adviseOnly) {
@@ -33,10 +38,11 @@ public final class GovernorEngine {
         return GovernorConfig.SERVER.proposalLifetimeSeconds.get() * 20L;
     }
 
-    /** @return le nombre de changements appliques (toujours 0 en mode ADVISE ou OFF). */
     public static int runCycle(IColony colony) {
+        GovernorSavedData.syncFromDiskIfNeeded(colony);
         AutonomyLevel level = GovernorManager.getLevel(colony);
         if (level == AutonomyLevel.OFF) {
+            PassiveCoachingManager.revertColony(colony);
             return 0;
         }
 
@@ -47,15 +53,26 @@ public final class GovernorEngine {
         GovernorManager.syncNativeHiring(colony);
 
         GovernorProfile profile = GovernorProfile.fromColony(colony);
+        GovernorTools.ToolSet tools = GovernorTools.inspect(colony);
         PassiveCoachingManager.applyPassiveCoaching(colony, profile);
+        OverloadBoostManager.applyIfOverloaded(colony, profile);
+        ColonyDiagnostics.emitAlerts(colony);
+        BlueprintArchitect.cleanupGhostHuts(colony);
+        CitizenPulseMonitor.scan(colony);
+        ResourceScrollReader.scan(colony, tools);
+        GovernorQuestManager.refresh(colony, tools);
+        RoadBuilder.stepAutoConnect(colony);
 
         ColonyState state = ColonyFacade.snapshot(colony);
         List<PlannedAction> planned = new ArrayList<>();
         for (GovernorPolicy policy : POLICIES) {
             try {
-                boolean adviseOnly = policy.adviseOnly();
+                boolean policyAdviseOnly = policy.adviseOnly();
                 for (GovernorAction action : policy.evaluate(colony, state)) {
-                    planned.add(new PlannedAction(action, adviseOnly));
+                    boolean forceAdvise = policyAdviseOnly
+                            || (ArchitectPolicy.POLICY_PLACE.equals(action.policyId())
+                            && !ArchitectPolicy.isAutoPlaceEnabled(colony));
+                    planned.add(new PlannedAction(action, forceAdvise));
                 }
             } catch (RuntimeException e) {
                 ColonyGovernorMod.LOGGER.error("[Colony Governor] Policy '{}' failed", policy.id(), e);
@@ -79,6 +96,7 @@ public final class GovernorEngine {
                 budget--;
             }
         }
+        GovernorSavedData.saveColonySettings(colony);
         return changes;
     }
 
@@ -123,7 +141,6 @@ public final class GovernorEngine {
         return true;
     }
 
-    /** @param id numero de la proposition, ou -1 pour toutes. @return le nombre de propositions appliquees avec effet. */
     public static int approve(IColony colony, int id) {
         ColonyRuntime runtime = GovernorRuntime.of(colony);
         runtime.expire(ColonyFacade.gameTime(colony), lifetimeTicks());
@@ -138,7 +155,6 @@ public final class GovernorEngine {
         return done;
     }
 
-    /** @param id numero de la proposition, ou -1 pour toutes. @return le nombre de propositions refusees. */
     public static int reject(IColony colony, int id) {
         ColonyRuntime runtime = GovernorRuntime.of(colony);
         long now = ColonyFacade.gameTime(colony);

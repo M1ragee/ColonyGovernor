@@ -22,11 +22,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Politique de construction (v0.6 : ADVISE propose, AUTO execute automatiquement) :
+ * Politique de construction (v0.9.3) :
  * 1. Lance la construction/amelioration des batiments requis par l'etape active du ColonyPlan.
  * 2. Lance la construction de toute autre hutte posee au niveau 0 sans ordre de construction.
  * 3. Remonte la priorite des ordres de construction (IWorkOrder) non reclames selon le ColonyPlan.
- * 4. Assigne les Builders libres (hors mode manuel) aux ordres de construction non reclames prioritaires.
+ * 4. Assigne chaque Builder libre au WorkOrder non reclame le plus proche/prioritaire.
+ * 5. Reequilibre les WorkOrders empiles en file d'attente sur un Builder occupe vers tout autre Builder libre.
  */
 public class ConstructionPolicy implements GovernorPolicy {
 
@@ -126,7 +127,7 @@ public class ConstructionPolicy implements GovernorPolicy {
                         priority,
                         targetColony -> ColonyFacade.requestBuildingUpgrade(targetColony, pos)
                 ));
-                break; // Un seul batiment propose par objectif de l'etape
+                break;
             }
         }
     }
@@ -246,7 +247,11 @@ public class ConstructionPolicy implements GovernorPolicy {
         }
     }
 
-    /** Assigne chaque Builder libre (hors mode manuel) au WorkOrder non reclame le plus prioritaire compatible. */
+    /**
+     * Assigne chaque Builder libre (hors mode manuel) :
+     * 1. Aux WorkOrders non reclames (en choisissant le Builder libre le plus proche compatible).
+     * 2. Aux WorkOrders empiles en attente sur un autre Builder deja occupe (reequilibrage).
+     */
     private void evaluateBuilderAssignments(IColony colony, ColonyPlan planConfig,
                                             ColonyPlanEvaluator.PlanProgress progress,
                                             List<GovernorAction> actions) {
@@ -258,16 +263,13 @@ public class ConstructionPolicy implements GovernorPolicy {
         Map<BlockPos, IBuilding> buildings = colony.getServerBuildingManager().getBuildings();
         Set<String> activeKeys = progress.activeStageBuildingKeys();
 
+        // 1. WorkOrders non reclames
         List<IServerWorkOrder> unclaimed = new ArrayList<>();
         for (IServerWorkOrder wo : ColonyFacade.workOrders(colony)) {
             if (wo != null && !wo.isClaimed() && wo.getLocation() != null) {
                 unclaimed.add(wo);
             }
         }
-        if (unclaimed.isEmpty()) {
-            return;
-        }
-
         unclaimed.sort(Comparator.comparingInt((IServerWorkOrder wo) -> {
             IBuilding b = buildings.get(wo.getLocation());
             String schematic = b != null ? b.getSchematicName() : null;
@@ -276,15 +278,9 @@ public class ConstructionPolicy implements GovernorPolicy {
 
         for (IServerWorkOrder wo : unclaimed) {
             if (freeBuilders.isEmpty()) {
-                break;
+                return;
             }
-            FreeBuilder chosen = null;
-            for (FreeBuilder candidate : freeBuilders) {
-                if (ColonyFacade.canBuilderHandle(colony, candidate.building(), wo)) {
-                    chosen = candidate;
-                    break;
-                }
-            }
+            FreeBuilder chosen = pickNearestCompatible(colony, freeBuilders, wo);
             if (chosen == null) {
                 continue;
             }
@@ -330,6 +326,64 @@ public class ConstructionPolicy implements GovernorPolicy {
                     targetColony -> ColonyFacade.assignBuilderToWorkOrder(targetColony, workOrderId, builderPos)
             ));
         }
+
+        // 2. Reequilibrage : si des Builders sont encore libres, reprendre les chantiers en file sur un Builder occupe
+        if (freeBuilders.isEmpty()) {
+            return;
+        }
+        List<IServerWorkOrder> queued = ColonyFacade.findQueuedWorkOrdersOnBusyBuilders(colony);
+        for (IServerWorkOrder wo : queued) {
+            if (freeBuilders.isEmpty()) {
+                break;
+            }
+            if (wo.getLocation() == null) {
+                continue;
+            }
+            FreeBuilder chosen = pickNearestCompatible(colony, freeBuilders, wo);
+            if (chosen == null) {
+                continue;
+            }
+            freeBuilders.remove(chosen);
+
+            BlockPos pos = wo.getLocation();
+            IBuilding targetBuilding = buildings.get(pos);
+            Component targetName = targetBuilding != null
+                    ? ColonyFacade.buildingDisplayName(targetBuilding)
+                    : wo.getDisplayName();
+            int workOrderId = wo.getID();
+            BlockPos builderPos = chosen.pos();
+
+            actions.add(new GovernorAction(
+                    id(),
+                    "rebalance_builder:" + workOrderId + ":" + builderPos.asLong(),
+                    Component.translatable("com.colonygovernor.policy.rebalance_builder_summary",
+                            targetName, chosen.displayName(), chosen.level()),
+                    Component.translatable("com.colonygovernor.policy.rebalance_builder_title",
+                            targetName, pos.getX(), pos.getY(), pos.getZ()),
+                    Component.translatable("com.colonygovernor.policy.rebalance_builder_target",
+                            chosen.displayName(), chosen.level()),
+                    Component.translatable("com.colonygovernor.policy.rebalance_builder_why"),
+                    85,
+                    targetColony -> ColonyFacade.reassignBuilderToWorkOrder(targetColony, workOrderId, builderPos)
+            ));
+        }
+    }
+
+    private static FreeBuilder pickNearestCompatible(IColony colony, List<FreeBuilder> candidates, IServerWorkOrder wo) {
+        BlockPos targetPos = wo.getLocation();
+        FreeBuilder best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (FreeBuilder fb : candidates) {
+            if (!ColonyFacade.canBuilderHandle(colony, fb.building(), wo)) {
+                continue;
+            }
+            double d = targetPos != null ? fb.pos().distSqr(targetPos) : 0.0;
+            if (best == null || d < bestDistSq) {
+                bestDistSq = d;
+                best = fb;
+            }
+        }
+        return best;
     }
 
     private static void runSafe(String step, Runnable runnable) {
@@ -343,7 +397,8 @@ public class ConstructionPolicy implements GovernorPolicy {
     /** Une Cabane de Batisseur L0 peut se construire elle-meme ; tout autre batiment exige un Batisseur >= nextLevel. */
     private static boolean canBuildLevel(IBuilding building, int nextLevel, int maxBuilderLevel) {
         if (nextLevel <= 1
-                && ColonyPlan.matchesBuilding("builder", building.getSchematicName(), building.getBuildingDisplayName())) {
+                && (ColonyFacade.isBuilderBuilding(building)
+                || ColonyPlan.matchesBuilding("builder", building.getSchematicName(), building.getBuildingDisplayName()))) {
             return true;
         }
         return maxBuilderLevel >= nextLevel;

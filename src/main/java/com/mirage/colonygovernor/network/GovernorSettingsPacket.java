@@ -1,6 +1,7 @@
 package com.mirage.colonygovernor.network;
 
 import com.minecolonies.api.colony.IColony;
+import com.mirage.colonygovernor.core.ArchitectPolicy;
 import com.mirage.colonygovernor.core.ColonyFacade;
 import com.mirage.colonygovernor.core.NotificationInbox;
 import com.mirage.colonygovernor.core.PassiveCoachingManager;
@@ -12,11 +13,12 @@ import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
 
-/** Paquet client -> serveur pour les reglages v0.8 (coaching passif, mode notif chat, boite de reception). */
+/** Paquet client -> serveur pour les reglages (coaching passif, auto-pose, notifs chat, boite de reception). */
 public record GovernorSettingsPacket(ResourceLocation dimension, int colonyId, SettingAction action) {
 
     public enum SettingAction {
         TOGGLE_COACHING,
+        TOGGLE_AUTO_PLACE,
         CYCLE_NOTIFY_MODE,
         MARK_INBOX_READ,
         CLEAR_INBOX
@@ -57,6 +59,10 @@ public record GovernorSettingsPacket(ResourceLocation dimension, int colonyId, S
             Component feedback = switch (msg.action()) {
                 case TOGGLE_COACHING -> {
                     PassiveCoachingManager.toggle(colony);
+                    yield Component.translatable("com.colonygovernor.gui.settings_updated");
+                }
+                case TOGGLE_AUTO_PLACE -> {
+                    ArchitectPolicy.toggleAutoPlace(colony);
                     yield Component.translatable("com.colonygovernor.gui.settings_updated");
                 }
                 case CYCLE_NOTIFY_MODE -> {
