@@ -25,15 +25,17 @@ public class GovernorConfig {
         public final ForgeConfigSpec.IntValue maxPendingProposals;
         public final ForgeConfigSpec.BooleanValue takeOverNativeHiring;
 
-        // v1.0 settings
+        // v1.0 - v1.5.1 settings
         public final ForgeConfigSpec.IntValue maxCoachingBonus;
         public final ForgeConfigSpec.BooleanValue enableOverloadBoost;
         public final ForgeConfigSpec.BooleanValue autoPlaceBuildings;
+        public final ForgeConfigSpec.IntValue buildingSpacingMargin;
         public final ForgeConfigSpec.BooleanValue autoClaimChunks;
         public final ForgeConfigSpec.IntValue maxAutoClaimDistanceChunks;
         public final ForgeConfigSpec.BooleanValue autoBuildPaths;
         public final ForgeConfigSpec.IntValue pathWidth;
         public final ForgeConfigSpec.BooleanValue enableAutoRecipeTeaching;
+        public final ForgeConfigSpec.BooleanValue enableStarterWorkshop;
         public final ForgeConfigSpec.BooleanValue enableStockRelief;
         public final ForgeConfigSpec.IntValue rackSaturationPercent;
 
@@ -81,12 +83,16 @@ public class GovernorConfig {
                     .defineInRange("maxCoachingBonus", 25, 1, 50);
 
             enableOverloadBoost = builder
-                    .comment("Automatically grant Speed (and Haste on Builders) when Couriers/Builders are overloaded or colony is under attack.")
+                    .comment("Automatically grant Governor Boon + Speed/Haste (no particles, icons in citizen UI) scaled by INT+KNO, becoming permanent on all workers at 99/99.")
                     .define("enableOverloadBoost", true);
 
             autoPlaceBuildings = builder
-                    .comment("Default Auto-Place setting for new colonies: in AUTO mode, place required hut blocks directly instead of only proposing. Build Tool in storage expands search radius and precision without blocking auto-placement.")
+                    .comment("Default Auto-Place setting for new colonies: in AUTO mode, place required hut blocks directly instead of only proposing.")
                     .define("autoPlaceBuildings", true);
+
+            buildingSpacingMargin = builder
+                    .comment("Minimum wall-to-wall spacing in blocks between placed building footprints (Farms automatically use at least 12 blocks).")
+                    .defineInRange("buildingSpacingMargin", 7, 4, 16);
 
             autoClaimChunks = builder
                     .comment("Allow the Governor to claim missing colony chunks when a required building does not fit inside current borders.")
@@ -107,6 +113,10 @@ public class GovernorConfig {
             enableAutoRecipeTeaching = builder
                     .comment("Allow the Governor to teach missing recipes to compatible built artisan buildings based on real demand.")
                     .define("enableAutoRecipeTeaching", true);
+
+            enableStarterWorkshop = builder
+                    .comment("Allow the Governor to deliver early resources (wood/cobble/tools) directly to Builders/workers before Couriers exist, and craft basic starter items/tools when a Crafting Table is stored or placed in the Town Hall.")
+                    .define("enableStarterWorkshop", true);
 
             enableStockRelief = builder
                     .comment("Trigger courier pickup requests when worker/builder racks saturate, and move excess non-needed items to Warehouse when couriers are unavailable or overloaded.")

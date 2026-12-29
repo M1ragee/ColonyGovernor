@@ -10,9 +10,9 @@ import net.minecraftforge.network.simple.SimpleChannel;
 
 import java.util.Optional;
 
-/** Canal reseau propre a ColonyGovernor (v1.0, protocole 10). */
+/** Canal reseau propre a ColonyGovernor (v1.6.1, protocole 15). */
 public final class GovernorNetwork {
-    private static final String PROTOCOL_VERSION = "11";
+    private static final String PROTOCOL_VERSION = "15";
     private static SimpleChannel channel;
 
     private GovernorNetwork() {

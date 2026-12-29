@@ -8,6 +8,7 @@ import com.mirage.colonygovernor.core.ColonyDistricts;
 import com.mirage.colonygovernor.core.ColonyFacade;
 import com.mirage.colonygovernor.core.GovernorDoctrine;
 import com.mirage.colonygovernor.core.GovernorQuestManager;
+import com.mirage.colonygovernor.core.OverloadBoostManager;
 import com.mirage.colonygovernor.core.PassiveCoachingManager;
 import com.mirage.colonygovernor.core.RoadBuilder;
 import net.minecraft.nbt.CompoundTag;
@@ -37,11 +38,12 @@ public class GovernorSavedData extends SavedData {
     private static final String KEY_LEGACY_PAUSED = "pausedColonies";
     private static final String LEGACY_DIMENSION = "minecraft:overworld";
 
-    // v1.0 persisted per-colony state
     private static final String KEY_COACHING = "coachingEnabled";
+    private static final String KEY_BOOST_ENABLED = "boostEnabled";
     private static final String KEY_AUTO_PLACE = "autoPlaceEnabled";
     private static final String KEY_AUTO_PATHS = "autoPathsEnabled";
     private static final String KEY_AUTO_CLAIM = "autoClaimEnabled";
+    private static final String KEY_PATH_WIDTHS = "pathWidths";
     private static final String KEY_QUESTS = "quests";
     private static final String KEY_DOCTRINES = "doctrines";
     private static final String KEY_CUSTOM_WEIGHTS = "customWeights";
@@ -52,9 +54,11 @@ public class GovernorSavedData extends SavedData {
     private final Map<String, AutonomyLevel> modes = new HashMap<>();
     private final Set<String> nativeSuppressed = new HashSet<>();
     private final Map<String, Boolean> coachingEnabled = new HashMap<>();
+    private final Map<String, Boolean> boostEnabled = new HashMap<>();
     private final Map<String, Boolean> autoPlaceEnabled = new HashMap<>();
     private final Map<String, Boolean> autoPathsEnabled = new HashMap<>();
     private final Map<String, Boolean> autoClaimEnabled = new HashMap<>();
+    private final Map<String, Integer> pathWidths = new HashMap<>();
     private final Map<String, List<SavedQuest>> questsByColony = new HashMap<>();
     private final Map<String, String> doctrines = new HashMap<>();
     private final Map<String, int[]> customWeights = new HashMap<>();
@@ -91,6 +95,10 @@ public class GovernorSavedData extends SavedData {
         return !GovernorConfig.SERVER_SPEC.isLoaded() || GovernorConfig.SERVER.autoClaimChunks.get();
     }
 
+    private static boolean defaultBoostEnabled() {
+        return !GovernorConfig.SERVER_SPEC.isLoaded() || GovernorConfig.SERVER.enableOverloadBoost.get();
+    }
+
     public static void clearLoadedCache() {
         LOADED_COLONIES.clear();
     }
@@ -104,7 +112,6 @@ public class GovernorSavedData extends SavedData {
         );
     }
 
-    /** Hydrate une fois par colonie (au demarrage) les reglages et quetes persistes dans colonygovernor_data.dat. */
     public static void syncFromDiskIfNeeded(IColony colony) {
         if (colony == null || !(colony.getWorld() instanceof ServerLevel level)) {
             return;
@@ -115,9 +122,13 @@ public class GovernorSavedData extends SavedData {
         }
         GovernorSavedData data = get(level);
         PassiveCoachingManager.setEnabled(colony, data.coachingEnabled.getOrDefault(key, true));
+        OverloadBoostManager.setEnabled(colony, data.boostEnabled.getOrDefault(key, defaultBoostEnabled()));
         ArchitectPolicy.setAutoPlaceEnabled(colony, data.autoPlaceEnabled.getOrDefault(key, defaultAutoPlace()));
         RoadBuilder.setAutoPathsEnabled(colony, data.autoPathsEnabled.getOrDefault(key, defaultAutoPaths()));
         BlueprintArchitect.setAutoClaimEnabled(colony, data.autoClaimEnabled.getOrDefault(key, defaultAutoClaim()));
+        if (data.pathWidths.containsKey(key)) {
+            RoadBuilder.setPathWidth(colony, data.pathWidths.get(key));
+        }
         GovernorDoctrine.setPresetInternal(colony, GovernorDoctrine.Preset.fromId(data.doctrines.get(key)));
         if (data.customWeights.containsKey(key)) {
             GovernorDoctrine.setCustomWeightsInternal(colony, data.customWeights.get(key));
@@ -149,7 +160,6 @@ public class GovernorSavedData extends SavedData {
         }
     }
 
-    /** Sauvegarde les reglages courants de la colonie sur disque (setDirty uniquement si un champ change). */
     public static void saveColonySettings(IColony colony) {
         if (colony == null || !(colony.getWorld() instanceof ServerLevel level)) {
             return;
@@ -158,9 +168,14 @@ public class GovernorSavedData extends SavedData {
         GovernorSavedData data = get(level);
         boolean changed = false;
         changed |= putBool(data.coachingEnabled, key, PassiveCoachingManager.isEnabled(colony));
+        changed |= putBool(data.boostEnabled, key, OverloadBoostManager.isEnabled(colony));
         changed |= putBool(data.autoPlaceEnabled, key, ArchitectPolicy.isAutoPlaceEnabled(colony));
         changed |= putBool(data.autoPathsEnabled, key, RoadBuilder.isAutoPathsEnabled(colony));
         changed |= putBool(data.autoClaimEnabled, key, BlueprintArchitect.isAutoClaimEnabled(colony));
+        int pw = RoadBuilder.getPathWidth(colony);
+        Integer prevPw = data.pathWidths.put(key, pw);
+        if (prevPw == null || prevPw != pw) changed = true;
+
         String dId = GovernorDoctrine.getPreset(colony).id();
         if (!dId.equals(data.doctrines.put(key, dId))) changed = true;
         int[] w = GovernorDoctrine.getCustomWeights(colony);
@@ -232,10 +247,15 @@ public class GovernorSavedData extends SavedData {
         }
 
         loadBoolMap(tag.getCompound(KEY_COACHING), data.coachingEnabled);
+        loadBoolMap(tag.getCompound(KEY_BOOST_ENABLED), data.boostEnabled);
         loadBoolMap(tag.getCompound(KEY_AUTO_PLACE), data.autoPlaceEnabled);
         loadBoolMap(tag.getCompound(KEY_AUTO_PATHS), data.autoPathsEnabled);
         loadBoolMap(tag.getCompound(KEY_AUTO_CLAIM), data.autoClaimEnabled);
 
+        CompoundTag pwTag = tag.getCompound(KEY_PATH_WIDTHS);
+        for (String k : pwTag.getAllKeys()) {
+            data.pathWidths.put(k, pwTag.getInt(k));
+        }
         CompoundTag docTag = tag.getCompound(KEY_DOCTRINES);
         for (String k : docTag.getAllKeys()) {
             data.doctrines.put(k, docTag.getString(k));
@@ -302,9 +322,16 @@ public class GovernorSavedData extends SavedData {
         tag.put(KEY_NATIVE_SUPPRESSED, suppressed);
 
         tag.put(KEY_COACHING, saveBoolMap(coachingEnabled));
+        tag.put(KEY_BOOST_ENABLED, saveBoolMap(boostEnabled));
         tag.put(KEY_AUTO_PLACE, saveBoolMap(autoPlaceEnabled));
         tag.put(KEY_AUTO_PATHS, saveBoolMap(autoPathsEnabled));
         tag.put(KEY_AUTO_CLAIM, saveBoolMap(autoClaimEnabled));
+
+        CompoundTag pwTag = new CompoundTag();
+        for (Map.Entry<String, Integer> e : pathWidths.entrySet()) {
+            pwTag.putInt(e.getKey(), e.getValue());
+        }
+        tag.put(KEY_PATH_WIDTHS, pwTag);
 
         CompoundTag docTag = new CompoundTag();
         for (Map.Entry<String, String> e : doctrines.entrySet()) {

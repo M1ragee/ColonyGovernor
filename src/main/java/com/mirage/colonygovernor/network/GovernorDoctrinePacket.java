@@ -11,7 +11,7 @@ import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
 
-/** Paquet client -> serveur v1.1 : choix de Doctrine, poids Personnalises (1..5) et Nomination d'un citoyen precis. */
+/** Paquet client -> serveur v1.2 : choix de Doctrine, poids Personnalises (1..5) et Nomination d'un citoyen precis. */
 public record GovernorDoctrinePacket(ResourceLocation dimension, int colonyId, Action action, int arg) {
 
     public enum Action {
@@ -74,12 +74,7 @@ public record GovernorDoctrinePacket(ResourceLocation dimension, int colonyId, A
                             : Component.literal("?");
                     yield Component.translatable("com.colonygovernor.gui.feedback.weight_set", pName, val);
                 }
-                case HIRE_CITIZEN -> {
-                    boolean ok = ColonyFacade.hireSpecificGovernor(colony, msg.arg());
-                    yield Component.translatable(ok
-                            ? "com.colonygovernor.gui.feedback.governor_appointed"
-                            : "com.colonygovernor.gui.feedback.governor_appoint_failed");
-                }
+                case HIRE_CITIZEN -> ColonyFacade.appointGovernor(colony, msg.arg());
             };
             GovernorNetwork.sendToPlayer(player, StateResponsePacket.fromColony(msg.dimension(), colony, player, feedback));
         });

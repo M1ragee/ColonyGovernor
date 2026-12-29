@@ -14,13 +14,15 @@ import net.minecraft.network.chat.MutableComponent;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Boucle observer -> decider -> agir (v1.0 : Coaching +25, Boost Surcharge, Claim Chunks, Routes Dirt Path, Pulse Citoyens, Racks, Resource Scroll, Recettes & Persistance). */
+/** Boucle observer -> decider -> agir (v1.4 : Upgrades intelligents, Suivi Universite, Crise Raid, Reparations fonctionnelles & Relogement). */
 public final class GovernorEngine {
 
     private static final List<GovernorPolicy> POLICIES = List.of(
             new WorkforcePolicy(),
             new ConstructionPolicy(),
+            new FunctionalRepairPolicy(),
             new ArchitectPolicy(),
+            new StarterWorkshopPolicy(),
             new StockReliefPolicy(),
             new RecipeTeachingPolicy(),
             new VitalSurveillancePolicy(),
@@ -54,14 +56,23 @@ public final class GovernorEngine {
 
         GovernorProfile profile = GovernorProfile.fromColony(colony);
         GovernorTools.ToolSet tools = GovernorTools.inspect(colony);
+        RaidCrisisManager.monitor(colony);
         PassiveCoachingManager.applyPassiveCoaching(colony, profile);
         OverloadBoostManager.applyIfOverloaded(colony, profile);
         ColonyDiagnostics.emitAlerts(colony);
         BlueprintArchitect.cleanupGhostHuts(colony);
         CitizenPulseMonitor.scan(colony);
         ResourceScrollReader.scan(colony, tools);
+        UniversityResearchAdvisor.inspect(colony);
+        FarmerFieldMonitor.inspect(colony);
+        GovernorRequestResolver.ensureRegistered(colony);
+        GovernorWorkshopQueue.tickFailSafe(colony);
+        GovernorRequestResolver.resumeOrphanedGovernorRequests(colony);
+        GovernorRequestResolver.reclaimEligiblePlayerRequests(colony);
         GovernorQuestManager.refresh(colony, tools);
-        RoadBuilder.stepAutoConnect(colony);
+        if (!RaidCrisisManager.isUnderRaid(colony)) {
+            RoadBuilder.stepAutoConnect(colony);
+        }
 
         ColonyState state = ColonyFacade.snapshot(colony);
         List<PlannedAction> planned = new ArrayList<>();

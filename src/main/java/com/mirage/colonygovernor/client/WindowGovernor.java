@@ -29,7 +29,7 @@ import net.minecraft.resources.ResourceLocation;
 import java.util.List;
 import java.util.Locale;
 
-/** Fenetre BlockUI v1.1 (6 onglets dont Guide ?, Doctrines/Presets + Custom, Nomination citoyen, Quartiers). */
+/** Fenetre BlockUI v1.2 (Registre MineColonies 420x248, 7 onglets, onglet Gouverneur dedie & Guide chapitre). */
 public class WindowGovernor extends BOWindow {
 
     private static final ResourceLocation XML_LOCATION =
@@ -38,33 +38,39 @@ public class WindowGovernor extends BOWindow {
             ResourceLocation.fromNamespaceAndPath(ColonyGovernorMod.MODID, "textures/gui/btn_normal.png");
     private static final ResourceLocation TEX_BTN_ACTIVE =
             ResourceLocation.fromNamespaceAndPath(ColonyGovernorMod.MODID, "textures/gui/btn_active.png");
+    private static final ResourceLocation TEX_BTN_GREEN =
+            ResourceLocation.fromNamespaceAndPath(ColonyGovernorMod.MODID, "textures/gui/btn_green.png");
     private static final ResourceLocation TEX_TAB_NORMAL =
             ResourceLocation.fromNamespaceAndPath(ColonyGovernorMod.MODID, "textures/gui/tab_normal.png");
     private static final ResourceLocation TEX_TAB_ACTIVE =
             ResourceLocation.fromNamespaceAndPath(ColonyGovernorMod.MODID, "textures/gui/tab_active.png");
 
-    private static final String[] TAB_IDS = {"tabOverview", "tabPlan", "tabLogistics", "tabCitizens", "tabJournal", "tabGuide"};
-    private static final String[] VIEW_IDS = {"viewOverview", "viewPlan", "viewLogistics", "viewCitizens", "viewJournal", "viewGuide"};
+    private static final String[] TAB_IDS = {
+            "tabOverview", "tabGovernor", "tabPlan", "tabLogistics", "tabCitizens", "tabJournal", "tabGuide"
+    };
+    private static final String[] VIEW_IDS = {
+            "viewOverview", "viewGovernor", "viewPlan", "viewLogistics", "viewCitizens", "viewJournal", "viewGuide"
+    };
+    private static final String[] PRESET_BTN_IDS = {"preset0", "preset1", "preset2", "preset3", "preset4", "preset5"};
     private static final String[] PILLAR_BTN_IDS = {"pillarRes", "pillarLog", "pillarPop", "pillarDef", "pillarSci"};
-    private static final String[] OVERVIEW_INFO_IDS = {
-            "statsLine", "toolsLine", "summaryLine1", "summaryLine2", "vitalsLine",
-            "complaintsLine", "boostLine", "diagSummaryLine", "planLine", "blockerLine", "feedbackLabel"
+    private static final String[] GUIDE_CHAP_BTN_IDS = {
+            "guideChap0", "guideChap1", "guideChap2", "guideChap3", "guideChap4", "guideChap5", "guideChap6"
     };
-    private static final String[] GUIDE_KEYS = {
-            "modes", "doctrines", "starter", "districts", "tools", "coaching", "automation", "recipes"
-    };
+    private static final int[] GUIDE_CHAPTER_LINE_COUNTS = {12, 12, 12, 12, 12, 12, 12};
 
     private final ResourceLocation dimension;
     private final int colonyId;
     private final String initialColonyName;
 
     private StateResponsePacket currentState;
-    private boolean nominationOpen = false;
+    private int selectedGuideChapter = 0;
+
     private List<StateResponsePacket.PlanGoalView> planGoals = List.of();
     private List<StateResponsePacket.StockView> stocks = List.of();
     private List<StateResponsePacket.BlockerView> blockers = List.of();
     private List<StateResponsePacket.QuestView> quests = List.of();
     private List<StateResponsePacket.CoachedView> coached = List.of();
+    private java.util.Map<Integer, StateResponsePacket.BoostedCitizenView> boostedById = java.util.Map.of();
     private List<StateResponsePacket.CitizenMsgView> citizenMessages = List.of();
     private List<StateResponsePacket.InboxView> inbox = List.of();
     private List<StateResponsePacket.ProposalView> proposals = List.of();
@@ -89,7 +95,7 @@ public class WindowGovernor extends BOWindow {
         ClientGovernorBridge.setActiveWindow(this);
         setupControls();
         selectTab(0);
-        setNominationVisible(false);
+        selectGuideChapter(0);
         renderLoading();
         GovernorNetwork.sendToServer(new RequestStatePacket(dimension, colonyId));
     }
@@ -101,12 +107,13 @@ public class WindowGovernor extends BOWindow {
     }
 
     private void setupControls() {
-        bindButton("tabOverview", "com.colonygovernor.gui.tab.overview", () -> selectTab(0));
-        bindButton("tabPlan", "com.colonygovernor.gui.tab.plan", () -> selectTab(1));
-        bindButton("tabLogistics", "com.colonygovernor.gui.tab.logistics", () -> selectTab(2));
-        bindButton("tabCitizens", "com.colonygovernor.gui.tab.citizens", () -> selectTab(3));
-        bindButton("tabJournal", "com.colonygovernor.gui.tab.journal", () -> selectTab(4));
-        bindButton("tabGuide", "com.colonygovernor.gui.tab.guide", () -> selectTab(5));
+        bindButton("tabOverview", "com.colonygovernor.gui.tab.v2.overview", () -> selectTab(0));
+        bindButton("tabGovernor", "com.colonygovernor.gui.tab.v2.governor", () -> selectTab(1));
+        bindButton("tabPlan", "com.colonygovernor.gui.tab.v2.plan", () -> selectTab(2));
+        bindButton("tabLogistics", "com.colonygovernor.gui.tab.v2.logistics", () -> selectTab(3));
+        bindButton("tabCitizens", "com.colonygovernor.gui.tab.v2.citizens", () -> selectTab(4));
+        bindButton("tabJournal", "com.colonygovernor.gui.tab.v2.journal", () -> selectTab(5));
+        bindButton("tabGuide", "com.colonygovernor.gui.tab.v2.guide", () -> selectTab(6));
 
         bindButton("modeOff", "com.colonygovernor.gui.mode_off",
                 () -> sendAction(ActionType.SET_MODE, AutonomyLevel.OFF.ordinal()));
@@ -114,16 +121,22 @@ public class WindowGovernor extends BOWindow {
                 () -> sendAction(ActionType.SET_MODE, AutonomyLevel.ADVISE.ordinal()));
         bindButton("modeAuto", "com.colonygovernor.gui.mode_auto",
                 () -> sendAction(ActionType.SET_MODE, AutonomyLevel.AUTO.ordinal()));
-        bindButton("notifyModeBtn", "com.colonygovernor.gui.notify_mode.once",
-                () -> sendSetting(SettingAction.CYCLE_NOTIFY_MODE));
+        bindButton("quickAppointBtn", "com.colonygovernor.gui.v2.cta_choose_gov", () -> selectTab(1));
 
-        bindButton("doctrineBtn", "com.colonygovernor.doctrine.builder",
-                () -> sendDoctrine(GovernorDoctrinePacket.Action.CYCLE_PRESET, 0));
+        GovernorDoctrine.Preset[] presets = GovernorDoctrine.Preset.values();
+        for (int i = 0; i < PRESET_BTN_IDS.length && i < presets.length; i++) {
+            final int idx = i;
+            bindButton(PRESET_BTN_IDS[i], presets[i].titleKey(),
+                    () -> sendDoctrine(GovernorDoctrinePacket.Action.SET_PRESET, idx));
+        }
         for (int i = 0; i < PILLAR_BTN_IDS.length; i++) {
             final int idx = i;
             bindButton(PILLAR_BTN_IDS[i], "com.colonygovernor.pillar.short." + i,
                     () -> sendDoctrine(GovernorDoctrinePacket.Action.CYCLE_WEIGHT, idx));
         }
+
+        bindButton("fireGov", "com.colonygovernor.gui.fire",
+                () -> sendAction(ActionType.FIRE, 0));
 
         bindButton("autoPlaceToggle", "com.colonygovernor.gui.auto_place_short_off",
                 () -> sendSetting(SettingAction.TOGGLE_AUTO_PLACE));
@@ -133,24 +146,34 @@ public class WindowGovernor extends BOWindow {
                 () -> sendV1Setting(V1Action.TOGGLE_AUTO_PATHS));
         bindButton("buildPathsNow", "com.colonygovernor.gui.build_paths_now",
                 () -> sendV1Setting(V1Action.BUILD_PATHS_NOW));
+        bindButton("previewDistricts", "com.colonygovernor.gui.preview_districts",
+                () -> sendV1Setting(V1Action.PREVIEW_DISTRICTS));
+        bindButton("cyclePathWidth", "com.colonygovernor.gui.path_width_btn",
+                () -> sendV1Setting(V1Action.CYCLE_PATH_WIDTH));
+        bindButton("rotateDistricts", "com.colonygovernor.gui.rotate_districts",
+                () -> sendV1Setting(V1Action.ROTATE_DISTRICTS));
 
         bindButton("approveAll", "com.colonygovernor.gui.approve_all",
                 () -> sendAction(ActionType.APPROVE, -1));
         bindButton("coachingToggle", "com.colonygovernor.gui.coaching_btn_on",
                 () -> sendSetting(SettingAction.TOGGLE_COACHING));
+        bindButton("boostToggle", "com.colonygovernor.gui.boost_btn_on",
+                () -> sendV1Setting(V1Action.TOGGLE_OVERLOAD_BOOST));
+        bindButton("notifyModeBtn", "com.colonygovernor.gui.notify_mode.once",
+                () -> sendSetting(SettingAction.CYCLE_NOTIFY_MODE));
         bindButton("markReadBtn", "com.colonygovernor.gui.mark_read",
                 () -> sendSetting(SettingAction.MARK_INBOX_READ));
         bindButton("clearInboxBtn", "com.colonygovernor.gui.clear_inbox",
                 () -> sendSetting(SettingAction.CLEAR_INBOX));
 
+        for (int i = 0; i < GUIDE_CHAP_BTN_IDS.length; i++) {
+            final int ch = i;
+            bindButton(GUIDE_CHAP_BTN_IDS[i], "com.colonygovernor.guide.v2.chap." + ch + ".btn",
+                    () -> selectGuideChapter(ch));
+        }
+
         bindButton("runCycle", "com.colonygovernor.gui.run_cycle",
                 () -> sendAction(ActionType.RUN_CYCLE, 0));
-        bindButton("hireGov", "com.colonygovernor.gui.nominate_open",
-                () -> setNominationVisible(!nominationOpen));
-        bindButton("closeNomination", "com.colonygovernor.gui.back",
-                () -> setNominationVisible(false));
-        bindButton("fireGov", "com.colonygovernor.gui.fire",
-                () -> sendAction(ActionType.FIRE, 0));
         bindButton("refresh", "com.colonygovernor.gui.refresh",
                 () -> GovernorNetwork.sendToServer(new RequestStatePacket(dimension, colonyId)));
         bindButton("closeWin", "com.colonygovernor.gui.close", this::close);
@@ -165,22 +188,8 @@ public class WindowGovernor extends BOWindow {
         setupList("messagesList", "com.colonygovernor.gui.no_messages", () -> citizenMessages.size(), this::updateMessageRow);
         setupList("inboxList", "com.colonygovernor.gui.no_inbox", () -> inbox.size(), this::updateInboxRow);
         setupList("logList", "com.colonygovernor.gui.no_log", () -> logs.size(), this::updateLogRow);
-        setupList("guideList", "com.colonygovernor.gui.guide.header", () -> GUIDE_KEYS.length, this::updateGuideRow);
-    }
-
-    private void setNominationVisible(boolean visible) {
-        this.nominationOpen = visible;
-        Pane nomView = findPaneByID("viewNomination");
-        if (nomView != null) {
-            nomView.setVisible(visible);
-        }
-        for (String id : OVERVIEW_INFO_IDS) {
-            Pane p = findPaneByID(id);
-            if (p != null) {
-                p.setVisible(!visible);
-            }
-        }
-        refreshLists();
+        setupList("guideLinesList", "com.colonygovernor.guide.v2.toc",
+                () -> GUIDE_CHAPTER_LINE_COUNTS[selectedGuideChapter], this::updateGuideLineRow);
     }
 
     private void selectTab(int index) {
@@ -188,27 +197,61 @@ public class WindowGovernor extends BOWindow {
             boolean active = (i == index);
             if (findPaneByID(TAB_IDS[i]) instanceof ButtonImage btn) {
                 btn.setImage(active ? TEX_TAB_ACTIVE : TEX_TAB_NORMAL, false);
+                btn.setPosition(active ? 0 : 2, 26 + i * 26);
+                btn.setSize(active ? 60 : 58, 24);
             }
             Pane view = findPaneByID(VIEW_IDS[i]);
             if (view != null) {
                 view.setVisible(active);
             }
         }
-        if (index == 0) {
-            setNominationVisible(nominationOpen);
-        }
         refreshLists();
+    }
+
+    private void selectGuideChapter(int chapter) {
+        this.selectedGuideChapter = Math.max(0, Math.min(GUIDE_CHAP_BTN_IDS.length - 1, chapter));
+        for (int i = 0; i < GUIDE_CHAP_BTN_IDS.length; i++) {
+            if (findPaneByID(GUIDE_CHAP_BTN_IDS[i]) instanceof ButtonImage btn) {
+                btn.setImage(i == selectedGuideChapter ? TEX_BTN_ACTIVE : TEX_BTN_NORMAL, false);
+            }
+        }
+        setText("guideTocHeader", Component.translatable("com.colonygovernor.guide.v2.toc"));
+        setText("guideChapterTitle", Component.translatable("com.colonygovernor.guide.v2.chap." + selectedGuideChapter + ".title"));
+        ScrollingList list = findList("guideLinesList");
+        if (list != null) {
+            list.refreshElementPanes();
+        }
     }
 
     private void renderLoading() {
         setText("title", Component.translatable("com.colonygovernor.gui.title", initialColonyName));
         setText("governorLabel", Component.translatable("com.colonygovernor.gui.loading"));
-        setText("doctrineDesc", Component.empty());
+        setText("modeHeader", Component.translatable("com.colonygovernor.gui.v2.mode_header"));
+        setText("cardColonyTitle", Component.translatable("com.colonygovernor.gui.v2.card_colony"));
+        setText("cardWorkTitle", Component.translatable("com.colonygovernor.gui.v2.card_work"));
+        setText("personalityHeader", Component.translatable("com.colonygovernor.gui.v2.personality_header"));
+        setText("customHeader", Component.translatable("com.colonygovernor.gui.v2.custom_header"));
         setText("nominationHeader", Component.translatable("com.colonygovernor.gui.nomination_header"));
-        setText("guideHeader", Component.translatable("com.colonygovernor.gui.guide.header"));
-        for (String id : OVERVIEW_INFO_IDS) {
-            setText(id, Component.empty());
-        }
+        setText("activeGovInfo", Component.translatable("com.colonygovernor.gui.loading"));
+        setText("overviewStyleLine", Component.empty());
+        setText("doctrineDesc", Component.empty());
+        setText("summaryLine1", Component.empty());
+        setText("summaryLine2", Component.empty());
+        setText("vitalsLine", Component.empty());
+        setText("vitalsLine2", Component.empty());
+        setText("complaintsLine", Component.empty());
+        setText("complaintsLine2", Component.empty());
+        setText("boostLine", Component.empty());
+        setText("nativeHireLine", Component.empty());
+        setText("statsLine", Component.empty());
+        setText("diagBuildersOverview", Component.empty());
+        setText("diagCouriersOverview", Component.empty());
+        setText("planLine", Component.empty());
+        setText("planNextLine", Component.empty());
+        setText("blockerLine", Component.empty());
+        setText("toolsLine", Component.empty());
+        setText("toolsHintLine", Component.empty());
+        setText("feedbackLabel", Component.empty());
         setText("builderDiagLine", Component.empty());
         setText("courierDiagLine", Component.empty());
         setText("coachingBonusSummary", Component.empty());
@@ -231,6 +274,11 @@ public class WindowGovernor extends BOWindow {
         this.blockers = state.blockers();
         this.quests = state.quests();
         this.coached = state.coachedWorkers();
+        java.util.Map<Integer, StateResponsePacket.BoostedCitizenView> bMap = new java.util.HashMap<>();
+        for (var bc : state.boostedCitizens()) {
+            bMap.put(bc.citizenId(), bc);
+        }
+        this.boostedById = bMap;
         this.citizenMessages = state.citizenMessages();
         this.inbox = state.inboxMessages();
         this.proposals = state.proposals();
@@ -251,24 +299,38 @@ public class WindowGovernor extends BOWindow {
         setText("title", Component.translatable("com.colonygovernor.gui.title", displayName));
 
         Component modeLabel = Component.translatable(state.mode().translationKey());
-        if (state.governorName().isBlank()) {
+        boolean hasGov = !state.governorName().isBlank();
+        if (!hasGov) {
             setText("governorLabel", Component.translatable("com.colonygovernor.gui.governor_none", modeLabel));
+            setText("activeGovInfo", Component.translatable("com.colonygovernor.gui.v2.no_gov_banner"));
         } else {
             setText("governorLabel", Component.translatable(
                     "com.colonygovernor.gui.governor_assigned", state.governorName(), modeLabel));
+            setText("activeGovInfo", Component.translatable(
+                    "com.colonygovernor.gui.v2.active_gov_banner",
+                    state.governorName(), state.governorInt(), state.governorKno()));
+        }
+
+        if (findPaneByID("quickAppointBtn") instanceof ButtonImage cta) {
+            cta.setText(Component.translatable(hasGov
+                    ? "com.colonygovernor.gui.v2.cta_edit_gov"
+                    : "com.colonygovernor.gui.v2.cta_choose_gov"));
+            cta.setImage(hasGov ? TEX_BTN_NORMAL : TEX_BTN_GREEN, false);
         }
 
         updateModeButton("modeOff", state.mode() == AutonomyLevel.OFF);
         updateModeButton("modeAdvise", state.mode() == AutonomyLevel.ADVISE);
         updateModeButton("modeAuto", state.mode() == AutonomyLevel.AUTO);
 
-        // Doctrine & 5 pillar weight buttons
         GovernorDoctrine.Preset preset = GovernorDoctrine.Preset.fromId(state.doctrineId());
-        if (findPaneByID("doctrineBtn") instanceof ButtonImage btn) {
-            btn.setText(Component.translatable("com.colonygovernor.gui.doctrine_btn",
-                    Component.translatable(preset.titleKey())));
-        }
+        setText("overviewStyleLine", Component.translatable(
+                "com.colonygovernor.gui.v2.style_line", Component.translatable(preset.titleKey())));
         setText("doctrineDesc", Component.translatable(preset.descKey()));
+
+        GovernorDoctrine.Preset[] allPresets = GovernorDoctrine.Preset.values();
+        for (int i = 0; i < PRESET_BTN_IDS.length && i < allPresets.length; i++) {
+            updateModeButton(PRESET_BTN_IDS[i], allPresets[i] == preset);
+        }
 
         int[] weights = (state.customWeights() != null && state.customWeights().length == 5)
                 ? state.customWeights() : new int[]{4, 4, 4, 3, 3};
@@ -281,6 +343,100 @@ public class WindowGovernor extends BOWindow {
             }
         }
 
+        // Dashboard Left Card: Colony & Vitals
+        setText("summaryLine1", Component.translatable(
+                "com.colonygovernor.gui.v2.pop_line",
+                state.citizens(), state.maxCitizens(), state.childrenCount()));
+        setText("summaryLine2", Component.translatable(
+                "com.colonygovernor.gui.v2.jobs_line",
+                state.unemployed(), state.vacantSlots(), String.format(Locale.ROOT, "%.1f", state.happiness())));
+        setText("vitalsLine", Component.translatable(
+                "com.colonygovernor.gui.v2.guards_line",
+                state.guardCount(), state.recommendedGuards(), Component.translatable(state.vitalsStatusKey())));
+        setText("vitalsLine2", Component.translatable(
+                "com.colonygovernor.gui.v2.food_line",
+                state.foodStock(), state.injuredCitizens()));
+        setText("complaintsLine", Component.translatable(
+                "com.colonygovernor.gui.v2.complaints_1",
+                state.securityComplaints(), state.unprotectedBuildings(), state.housingComplaints()));
+        setText("complaintsLine2", Component.translatable(
+                "com.colonygovernor.gui.v2.complaints_2",
+                state.healthComplaints(), state.foodComplaints(), state.usedBeds(), state.totalBeds()));
+
+        if (!state.overloadBoostEnabled()) {
+            setText("boostLine", Component.translatable("com.colonygovernor.gui.boost_disabled", state.citizenMessages().size()));
+        } else if (state.permanentBoostActive() && state.boostedWorkersCount() > 0) {
+            setText("boostLine", Component.translatable(
+                    "com.colonygovernor.gui.boost_permanent",
+                    state.boostedWorkersCount(), state.boostAmplifier() + 1));
+        } else if (state.boostedWorkersCount() > 0 && !state.boostReasonKey().isBlank()) {
+            setText("boostLine", Component.translatable(
+                    "com.colonygovernor.gui.boost_active",
+                    state.boostedWorkersCount(), state.boostAmplifier() + 1,
+                    Component.translatable(state.boostReasonKey())));
+        } else {
+            setText("boostLine", Component.translatable("com.colonygovernor.gui.boost_idle", state.citizenMessages().size()));
+        }
+        Component nativeState = Component.translatable(
+                state.nativeAutoHiring() ? "com.colonygovernor.gui.state_on" : "com.colonygovernor.gui.state_off");
+        setText("nativeHireLine", Component.translatable(
+                "com.colonygovernor.gui.summary_2", nativeState, state.nativeAutoModules()));
+
+        // Dashboard Right Card: Work, Plan & Tools
+        setText("statsLine", Component.translatable(
+                "com.colonygovernor.gui.v2.gov_stats",
+                state.actionBudget(), state.coachingStatBonus(), state.maxCoachingBonus()));
+        Component builderStatus = Component.translatable(state.builderStatusKey(), state.builderReqLevel());
+        Component courierStatus = Component.translatable(state.courierStatusKey());
+        setText("diagBuildersOverview", Component.translatable(
+                "com.colonygovernor.gui.v2.diag_builders",
+                state.builderStaffed(), state.builderBuilt(), builderStatus));
+        setText("diagCouriersOverview", Component.translatable(
+                "com.colonygovernor.gui.v2.diag_couriers",
+                state.courierStaffed(), state.courierBuilt(), courierStatus));
+
+        if (state.planTotalStages() > 0 && state.planCompletedStages() >= state.planTotalStages()) {
+            setText("planLine", Component.translatable(
+                    "com.colonygovernor.gui.plan_complete", state.planCompletedStages(), state.planTotalStages()));
+            setText("planNextLine", Component.empty());
+        } else if (state.planTotalStages() > 0) {
+            setText("planLine", Component.translatable(
+                    "com.colonygovernor.gui.v2.plan_stage",
+                    state.planCompletedStages(), state.planTotalStages(), state.planStageName()));
+            setText("planNextLine", Component.translatable(
+                    "com.colonygovernor.gui.v2.plan_next", state.planNextGoal()));
+        } else {
+            setText("planLine", Component.empty());
+            setText("planNextLine", Component.empty());
+        }
+
+        if (state.blockedRequestsCount() > 0) {
+            setText("blockerLine", Component.translatable(
+                    "com.colonygovernor.gui.v2.blockers_some",
+                    state.blockedRequestsCount(), state.firstBlockerItem()));
+        } else {
+            setText("blockerLine", Component.translatable(
+                    "com.colonygovernor.gui.blockers_none", state.warehouseCount(), state.warehouseItems()));
+        }
+
+        setText("toolsLine", Component.translatable(
+                "com.colonygovernor.gui.tools_line",
+                toolBadge(state.hasClipboard()),
+                toolBadge(state.hasResourceScroll()),
+                toolBadge(state.hasBuildTool()),
+                toolBadge(state.hasCraftingTable())));
+        Component act = state.liveActivity();
+        if (act != null && !act.getString().isBlank()) {
+            setText("toolsHintLine", act);
+        } else {
+            setText("toolsHintLine", Component.translatable("com.colonygovernor.gui.v2.tools_hint"));
+        }
+
+        setText("feedbackLabel", state.canManage()
+                ? state.feedback()
+                : Component.translatable("com.colonygovernor.gui.no_permission"));
+
+        // Toggles & Detail Tabs
         if (findPaneByID("notifyModeBtn") instanceof ButtonImage btn) {
             btn.setText(Component.translatable("com.colonygovernor.gui.notify_mode_btn",
                     Component.translatable(state.chatNotifyMode().translationKey())));
@@ -293,52 +449,12 @@ public class WindowGovernor extends BOWindow {
                 "com.colonygovernor.gui.auto_paths_on", "com.colonygovernor.gui.auto_paths_off");
         updateToggleBtn("coachingToggle", state.coachingEnabled(),
                 "com.colonygovernor.gui.coaching_btn_on", "com.colonygovernor.gui.coaching_btn_off");
-
-        setText("statsLine", Component.translatable(
-                "com.colonygovernor.gui.stats_line_v1",
-                state.governorInt(), state.governorKno(), state.actionBudget(),
-                state.coachingStatBonus(), state.maxCoachingBonus()
-        ));
-        setText("toolsLine", Component.translatable(
-                "com.colonygovernor.gui.tools_line",
-                toolBadge(state.hasClipboard()),
-                toolBadge(state.hasResourceScroll()),
-                toolBadge(state.hasBuildTool())
-        ));
-        setText("summaryLine1", Component.translatable(
-                "com.colonygovernor.gui.summary_1",
-                state.citizens(), state.maxCitizens(), state.unemployed(), state.vacantSlots(),
-                String.format(Locale.ROOT, "%.1f", state.happiness())
-        ));
-        Component nativeState = Component.translatable(
-                state.nativeAutoHiring() ? "com.colonygovernor.gui.state_on" : "com.colonygovernor.gui.state_off");
-        setText("summaryLine2", Component.translatable(
-                "com.colonygovernor.gui.summary_2", nativeState, state.nativeAutoModules()));
-
-        Component vitalsStatus = Component.translatable(state.vitalsStatusKey());
-        setText("vitalsLine", Component.translatable(
-                "com.colonygovernor.gui.vitals_line",
-                state.injuredCitizens(), state.guardCount(), state.recommendedGuards(), state.foodStock(), vitalsStatus
-        ));
-        setText("complaintsLine", Component.translatable(
-                "com.colonygovernor.gui.complaints_line",
-                state.securityComplaints(), state.unprotectedBuildings(),
-                state.housingComplaints(), state.healthComplaints(), state.foodComplaints()
-        ));
-        if (state.boostedWorkersCount() > 0 && !state.boostReasonKey().isBlank()) {
-            setText("boostLine", Component.translatable(
-                    "com.colonygovernor.gui.boost_active",
-                    state.boostedWorkersCount(), state.boostAmplifier() + 1,
-                    Component.translatable(state.boostReasonKey())
-            ));
-        } else {
-            setText("boostLine", Component.translatable("com.colonygovernor.gui.boost_idle", state.citizenMessages().size()));
+        updateToggleBtn("boostToggle", state.overloadBoostEnabled(),
+                "com.colonygovernor.gui.boost_btn_on", "com.colonygovernor.gui.boost_btn_off");
+        if (findPaneByID("cyclePathWidth") instanceof ButtonImage btn) {
+            btn.setText(Component.translatable("com.colonygovernor.gui.path_width_val", state.pathWidth()));
         }
 
-        Component courierStatus = Component.translatable(state.courierStatusKey());
-        Component builderStatus = Component.translatable(state.builderStatusKey(), state.builderReqLevel());
-        setText("diagSummaryLine", Component.translatable(
-                "com.colonygovernor.gui.diag_summary", courierStatus, builderStatus));
         setText("courierDiagLine", Component.translatable(
                 "com.colonygovernor.gui.diag_courier_line", state.courierStaffed(), state.courierBuilt(), courierStatus));
         setText("builderDiagLine", Component.translatable(
@@ -353,31 +469,6 @@ public class WindowGovernor extends BOWindow {
         } else {
             setText("coachingBonusSummary", Component.translatable("com.colonygovernor.gui.coaching_summary_off"));
         }
-
-        if (state.planTotalStages() > 0 && state.planCompletedStages() >= state.planTotalStages()) {
-            setText("planLine", Component.translatable(
-                    "com.colonygovernor.gui.plan_complete", state.planCompletedStages(), state.planTotalStages()));
-        } else if (state.planTotalStages() > 0) {
-            setText("planLine", Component.translatable(
-                    "com.colonygovernor.gui.plan_line",
-                    state.planCompletedStages(), state.planTotalStages(),
-                    state.planStageName(), state.planNextGoal()));
-        } else {
-            setText("planLine", Component.empty());
-        }
-
-        if (state.blockedRequestsCount() > 0) {
-            setText("blockerLine", Component.translatable(
-                    "com.colonygovernor.gui.blockers_some",
-                    state.blockedRequestsCount(), state.firstBlockerBuilding(), state.firstBlockerItem()));
-        } else {
-            setText("blockerLine", Component.translatable(
-                    "com.colonygovernor.gui.blockers_none", state.warehouseCount(), state.warehouseItems()));
-        }
-
-        setText("feedbackLabel", state.canManage()
-                ? state.feedback()
-                : Component.translatable("com.colonygovernor.gui.no_permission"));
 
         setText("planGoalsHeader", Component.translatable(
                 "com.colonygovernor.gui.plan_goals_header",
@@ -397,9 +488,9 @@ public class WindowGovernor extends BOWindow {
         setText("messagesHeader", Component.translatable("com.colonygovernor.gui.messages_header", citizenMessages.size()));
         setText("inboxHeader", Component.translatable("com.colonygovernor.gui.inbox_header", state.unreadMessages()));
         setText("logHeader", Component.translatable("com.colonygovernor.gui.log_header"));
-        setText("guideHeader", Component.translatable("com.colonygovernor.gui.guide.header"));
 
         setManageButtonsEnabled(state.canManage());
+        setButtonEnabled("fireGov", state.canManage() && hasGov);
         refreshLists();
     }
 
@@ -407,30 +498,27 @@ public class WindowGovernor extends BOWindow {
         if (index < 0 || index >= candidates.size() || !(rowPane instanceof View row)) return;
         var c = candidates.get(index);
         boolean canManage = currentState != null && currentState.canManage();
-        if (row.findPaneByID("candidateText") instanceof Text text) {
-            text.setText(Component.translatable("com.colonygovernor.gui.candidate_row",
-                    c.name(), c.intel(), c.kno(), c.currentJob()));
+        if (row.findPaneByID("candidateName") instanceof Text text) {
+            text.setText(Component.translatable("com.colonygovernor.gui.v2.cand_name", c.name()));
+        }
+        if (row.findPaneByID("candidateStats") instanceof Text text) {
+            text.setText(Component.translatable("com.colonygovernor.gui.v2.cand_stats", c.intel(), c.kno(), c.currentJob()));
         }
         if (row.findPaneByID("candidateAppoint") instanceof ButtonImage btn) {
             btn.setText(Component.translatable(c.isCurrentGovernor()
                     ? "com.colonygovernor.gui.candidate_active"
                     : "com.colonygovernor.gui.candidate_appoint"));
+            btn.setImage(c.isCurrentGovernor() ? TEX_BTN_ACTIVE : TEX_BTN_GREEN, false);
             btn.setEnabled(canManage && !c.isCurrentGovernor());
-            btn.setHandler(clicked -> {
-                sendDoctrine(GovernorDoctrinePacket.Action.HIRE_CITIZEN, c.citizenId());
-                setNominationVisible(false);
-            });
+            btn.setHandler(clicked -> sendDoctrine(GovernorDoctrinePacket.Action.HIRE_CITIZEN, c.citizenId()));
         }
     }
 
-    private void updateGuideRow(int index, Pane rowPane) {
-        if (index < 0 || index >= GUIDE_KEYS.length || !(rowPane instanceof View row)) return;
-        String key = GUIDE_KEYS[index];
-        if (row.findPaneByID("guideTitle") instanceof Text t) {
-            t.setText(Component.translatable("com.colonygovernor.gui.guide." + key + ".title"));
-        }
-        if (row.findPaneByID("guideBody") instanceof Text b) {
-            b.setText(Component.translatable("com.colonygovernor.gui.guide." + key + ".body"));
+    private void updateGuideLineRow(int index, Pane rowPane) {
+        int count = GUIDE_CHAPTER_LINE_COUNTS[selectedGuideChapter];
+        if (index < 0 || index >= count || !(rowPane instanceof View row)) return;
+        if (row.findPaneByID("guideLineText") instanceof Text t) {
+            t.setText(Component.translatable("com.colonygovernor.guide.v2.chap." + selectedGuideChapter + ".l" + index));
         }
     }
 
@@ -460,7 +548,7 @@ public class WindowGovernor extends BOWindow {
         if (row.findPaneByID("stockText") instanceof Text text) {
             if (s.label().startsWith("[Scroll] ")) {
                 text.setText(Component.translatable("com.colonygovernor.gui.scroll_row",
-                        s.label().substring(9), Math.abs(s.count()), (int) s.ratePerMin()));
+                        ellipsizePlain(s.label().substring(9), 18), Math.abs(s.count()), (int) s.ratePerMin()));
             } else {
                 String rate = String.format(Locale.ROOT, "%+.1f/m", s.ratePerMin());
                 String key = s.isItemRow() ? "com.colonygovernor.gui.stock_item_row" : "com.colonygovernor.gui.stock_row";
@@ -473,8 +561,13 @@ public class WindowGovernor extends BOWindow {
         if (index < 0 || index >= quests.size() || !(rowPane instanceof View row)) return;
         var q = quests.get(index);
         boolean canManage = currentState != null && currentState.canManage();
-        if (row.findPaneByID("questText") instanceof Text text) {
-            text.setText(Component.translatable("com.colonygovernor.gui.quest_row", q.amount(), q.itemName(), q.reason()));
+        String itemLabel = ellipsizePlain(q.itemName(), 21);
+        String reasonLabel = ellipsizePlain(cleanQuestReason(q.itemName(), q.reason()), 40);
+        if (row.findPaneByID("questLine1") instanceof Text line1) {
+            line1.setText(Component.translatable("com.colonygovernor.gui.quest_line1", q.amount(), itemLabel));
+        }
+        if (row.findPaneByID("questLine2") instanceof Text line2) {
+            line2.setText(Component.translatable("com.colonygovernor.gui.quest_line2", reasonLabel));
         }
         if (row.findPaneByID("questDeliver") instanceof ButtonImage btn) {
             btn.setText(Component.translatable("com.colonygovernor.gui.deliver_btn"));
@@ -483,11 +576,40 @@ public class WindowGovernor extends BOWindow {
         }
     }
 
+    private static String cleanQuestReason(Component itemName, Component reason) {
+        String raw = reason != null ? stripFormatCodes(reason.getString()).trim() : "";
+        String item = itemName != null ? stripFormatCodes(itemName.getString()).trim() : "";
+        for (String prefix : new String[]{"Pour poser " + item + " (", "To place " + item + " ("}) {
+            if (!item.isEmpty() && raw.startsWith(prefix) && raw.endsWith(")")) {
+                return raw.substring(prefix.length(), raw.length() - 1).trim();
+            }
+        }
+        return raw;
+    }
+
+    private static String ellipsizePlain(Component comp, int maxChars) {
+        return ellipsizePlain(comp != null ? comp.getString() : "", maxChars);
+    }
+
+    private static String ellipsizePlain(String input, int maxChars) {
+        String clean = stripFormatCodes(input).replaceAll("\\s+", " ").trim();
+        if (clean.length() <= maxChars || maxChars <= 3) {
+            return clean;
+        }
+        return clean.substring(0, maxChars - 1).trim() + "…";
+    }
+
+    private static String stripFormatCodes(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return s.replaceAll("§[0-9a-fk-orA-FK-OR]", "");
+    }
+
     private void updateBlockerRow(int index, Pane rowPane) {
         if (index < 0 || index >= blockers.size() || !(rowPane instanceof View row)) return;
         var b = blockers.get(index);
         if (row.findPaneByID("blockerText") instanceof Text text) {
-            text.setText(Component.translatable("com.colonygovernor.gui.blocker_row", b.buildingName(), b.itemDescription()));
+            text.setText(Component.translatable("com.colonygovernor.gui.blocker_row",
+                    ellipsizePlain(b.buildingName(), 16), ellipsizePlain(b.itemDescription(), 22)));
         }
         if (row.findPaneByID("blockerLocate") instanceof ButtonImage btn) {
             btn.setText(Component.translatable("com.colonygovernor.gui.locate_btn"));
@@ -500,9 +622,22 @@ public class WindowGovernor extends BOWindow {
     private void updateCoachedRow(int index, Pane rowPane) {
         if (index < 0 || index >= coached.size() || !(rowPane instanceof View row)) return;
         var c = coached.get(index);
-        if (row.findPaneByID("coachedText") instanceof Text text) {
-            text.setText(Component.translatable("com.colonygovernor.gui.coached_row",
-                    c.citizenName(), c.buildingName(), c.statBonus(), c.skillsLabel()));
+        Component job = c.jobName() != null ? c.jobName() : Component.literal(c.buildingName());
+        Component skills = c.skillsDisplay() != null ? c.skillsDisplay() : Component.literal(c.skillsLabel());
+        if (row.findPaneByID("coachedLine1") instanceof Text line1) {
+            line1.setText(Component.translatable("com.colonygovernor.gui.coached_line1",
+                    c.citizenName(), job));
+        }
+        if (row.findPaneByID("coachedLine2") instanceof Text line2) {
+            var boost = boostedById.get(c.citizenId());
+            if (boost != null) {
+                int tier = Math.max(boost.speedAmp(), boost.hasteAmp()) + 1;
+                line2.setText(Component.translatable("com.colonygovernor.gui.coached_line2_boost",
+                        c.statBonus(), skills, ClientCoachingCache.romanLevel(tier)));
+            } else {
+                line2.setText(Component.translatable("com.colonygovernor.gui.coached_line2",
+                        c.statBonus(), skills));
+            }
         }
         if (row.findPaneByID("coachedLocate") instanceof ButtonImage btn) {
             btn.setText(Component.translatable("com.colonygovernor.gui.locate_btn"));
@@ -583,7 +718,7 @@ public class WindowGovernor extends BOWindow {
     private void refreshLists() {
         for (String id : new String[]{
                 "candidatesList", "planGoalsList", "proposalsList", "stocksList", "questsList",
-                "blockersList", "coachedList", "messagesList", "inboxList", "logList", "guideList"
+                "blockersList", "coachedList", "messagesList", "inboxList", "logList", "guideLinesList"
         }) {
             ScrollingList list = findList(id);
             if (list != null) {
@@ -613,7 +748,9 @@ public class WindowGovernor extends BOWindow {
         setButtonEnabled("modeAdvise", enabled);
         setButtonEnabled("modeAuto", enabled);
         setButtonEnabled("notifyModeBtn", enabled);
-        setButtonEnabled("doctrineBtn", enabled);
+        for (String id : PRESET_BTN_IDS) {
+            setButtonEnabled(id, enabled);
+        }
         for (String id : PILLAR_BTN_IDS) {
             setButtonEnabled(id, enabled);
         }
@@ -621,13 +758,15 @@ public class WindowGovernor extends BOWindow {
         setButtonEnabled("autoClaimToggle", enabled);
         setButtonEnabled("autoPathsToggle", enabled);
         setButtonEnabled("buildPathsNow", enabled);
+        setButtonEnabled("previewDistricts", enabled);
+        setButtonEnabled("cyclePathWidth", enabled);
+        setButtonEnabled("rotateDistricts", enabled);
         setButtonEnabled("approveAll", enabled && !proposals.isEmpty());
         setButtonEnabled("coachingToggle", enabled);
+        setButtonEnabled("boostToggle", enabled);
         setButtonEnabled("markReadBtn", enabled);
         setButtonEnabled("clearInboxBtn", enabled);
         setButtonEnabled("runCycle", enabled);
-        setButtonEnabled("hireGov", enabled);
-        setButtonEnabled("fireGov", enabled);
     }
 
     private void updateModeButton(String id, boolean active) {

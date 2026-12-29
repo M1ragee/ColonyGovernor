@@ -3,12 +3,14 @@ package com.mirage.colonygovernor.core;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
+import com.minecolonies.api.colony.jobs.IJob;
 import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.entity.citizen.citizenhandlers.ICitizenSkillHandler;
 import com.mirage.colonygovernor.GovernorConfig;
 import com.mirage.colonygovernor.GovernorManager;
 import com.mirage.colonygovernor.GovernorSavedData;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,11 +23,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Coaching passif permanent (v1.0.2-fix) :
- * - Parcourt directement les citoyens ayant un vrai poste (citizen.getWorkBuilding() != null && citizen.getJob() != null) :
- *   detecte le Batisseur des le niveau 0 (en train de construire sa propre cabane) et evite que les maisons/tavernes
- *   n'ecrasent ou ne dupliquent les bonus metier.
+ * Coaching passif permanent (v1.5) :
+ * - Parcourt directement les citoyens ayant un vrai poste (citizen.getWorkBuilding() != null && citizen.getJob() != null).
  * - Accorde un vrai bonus de niveau (+1 a +25 par defaut selon INT/KNO, 99/99 -> +25) sur les 2 competences du metier.
+ * - Expose le vrai nom traduit du metier (jobName) et des 2 competences boostees (skillsDisplay) pour l'UI sur 2 lignes.
  * - Retire proprement les bonus pretes si le coaching est coupe, si le citoyen change de poste ou sur ServerStoppingEvent.
  */
 public final class PassiveCoachingManager {
@@ -33,6 +34,14 @@ public final class PassiveCoachingManager {
     public record SkillPair(Skill primary, Skill secondary) {
         public String label() {
             return primary.name() + " / " + secondary.name();
+        }
+
+        public Component displayComponent() {
+            return Component.translatable(
+                    "com.colonygovernor.skill.pair",
+                    skillComponent(primary),
+                    skillComponent(secondary)
+            );
         }
     }
 
@@ -43,7 +52,9 @@ public final class PassiveCoachingManager {
             int citizenId,
             String citizenName,
             String buildingName,
+            Component jobName,
             String skillsLabel,
+            Component skillsDisplay,
             int statBonus,
             double xpPerCycle,
             BlockPos buildingPos
@@ -55,6 +66,13 @@ public final class PassiveCoachingManager {
     private static final Map<String, Map<Integer, AppliedBonus>> APPLIED_BONUSES = new ConcurrentHashMap<>();
 
     private PassiveCoachingManager() {
+    }
+
+    public static Component skillComponent(Skill skill) {
+        if (skill == null) {
+            return Component.literal("?");
+        }
+        return Component.translatable("com.colonygovernor.skill." + skill.name().toLowerCase(Locale.ROOT));
     }
 
     public static boolean isEnabled(IColony colony) {
@@ -70,7 +88,6 @@ public final class PassiveCoachingManager {
             return 1;
         }
         int cap = maxCoachingBonus();
-        // Courbe v1.0 : +1 (1/1) -> +13 (50/50) -> +25 (99/99) par defaut
         return Math.min(cap, Math.max(1, 1 + (profile.intelligence() + profile.knowledge()) / 8));
     }
 
@@ -104,7 +121,6 @@ public final class PassiveCoachingManager {
         return LAST_COACHED.getOrDefault(ColonyFacade.keyOf(colony), List.of());
     }
 
-    /** Retourne le bonus temporaire actuellement prete a un citoyen sur une competence donnee. */
     public static int getAppliedBonus(IColony colony, int citizenId, Skill skill) {
         Map<Integer, AppliedBonus> map = APPLIED_BONUSES.get(ColonyFacade.keyOf(colony));
         if (map == null) {
@@ -138,16 +154,18 @@ public final class PassiveCoachingManager {
                     continue;
                 }
                 IBuilding work = citizen.getWorkBuilding();
-                if (work == null || citizen.getJob() == null) {
+                IJob<?> job = citizen.getJob();
+                if (work == null || job == null) {
                     continue;
                 }
-                // Un Batisseur L0 en train de construire sa propre cabane est coachable ; les autres batiments exigent L1+
                 if (!ColonyFacade.isBuiltAndActive(work) && !ColonyFacade.isBuilderBuilding(work)) {
                     continue;
                 }
 
                 SkillPair skills = skillsForBuilding(work);
-                String bName = ColonyFacade.buildingDisplayName(work).getString();
+                Component bComp = ColonyFacade.buildingDisplayName(work);
+                String bName = bComp.getString();
+                Component jobComp = resolveJobComponent(job, bComp);
                 BlockPos bPos = work.getPosition();
                 int cid = citizen.getId();
                 activeIds.add(cid);
@@ -175,7 +193,9 @@ public final class PassiveCoachingManager {
                         cid,
                         citizen.getName() != null ? citizen.getName() : "?",
                         bName,
+                        jobComp,
                         skills.label(),
+                        skills.displayComponent(),
                         statBonus,
                         xpPerCycle,
                         bPos
@@ -183,7 +203,6 @@ public final class PassiveCoachingManager {
             }
         }
 
-        // Retirer proprement le bonus des citoyens qui ne travaillent plus
         if (!appliedMap.isEmpty()) {
             Map<Integer, ICitizenData> citizensById = indexCitizens(colony);
             List<Integer> toRemove = new ArrayList<>();
@@ -207,7 +226,16 @@ public final class PassiveCoachingManager {
         LAST_COACHED.put(key, List.copyOf(coached));
     }
 
-    /** Retire proprement tous les bonus de niveau pretes sur une colonie (sans toucher a l'XP acquise). */
+    private static Component resolveJobComponent(IJob<?> job, Component fallbackBuildingName) {
+        if (job != null) {
+            String desc = job.getNameTagDescription();
+            if (desc != null && !desc.isBlank()) {
+                return desc.contains(".") ? Component.translatable(desc) : Component.literal(desc);
+            }
+        }
+        return fallbackBuildingName != null ? fallbackBuildingName : Component.literal("-");
+    }
+
     public static void revertColony(IColony colony) {
         if (colony == null) {
             return;
@@ -230,7 +258,6 @@ public final class PassiveCoachingManager {
         }
     }
 
-    /** Appele sur ServerStoppingEvent (AVANT sauvegarde du monde) pour ne jamais figer de niveaux temporaires. */
     public static void revertAllColonies() {
         for (IColony colony : ColonyFacade.allColonies()) {
             revertColony(colony);
@@ -274,7 +301,6 @@ public final class PassiveCoachingManager {
         return skillsForBuilding(building != null ? building.getSchematicName() : "");
     }
 
-    /** Retourne les 2 competences utiles du metier (jamais Skill.Intelligence par securite MineColonies). */
     public static SkillPair skillsForBuilding(String schematic) {
         String s = schematic != null ? schematic.toLowerCase(Locale.ROOT) : "";
         if (s.contains("miner") || s.contains("quarry")) return new SkillPair(Skill.Strength, Skill.Stamina);

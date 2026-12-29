@@ -1,5 +1,7 @@
 package com.mirage.colonygovernor;
 
+import com.minecolonies.api.colony.IColony;
+import com.minecolonies.api.colony.buildings.HiringMode;
 import com.minecolonies.api.colony.buildings.ModBuildings;
 import com.minecolonies.api.colony.buildings.registry.BuildingEntry;
 import com.minecolonies.api.colony.jobs.registry.JobEntry;
@@ -28,16 +30,29 @@ public class ModGovernorJobs {
     public static final BuildingEntry.ModuleProducer<WorkerBuildingModule, WorkerBuildingModuleView> GOVERNOR_WORK_MODULE =
             new BuildingEntry.ModuleProducer<>(
                     "governor_work",
-                    () -> new WorkerBuildingModule(
-                            GOVERNOR.get(),
-                            // Ne PAS utiliser Skill.Intelligence ici (ni en principale ni en secondaire) :
-                            // ses getComplimentary()/getAdverse() renvoient null, ce qui fait planter
-                            // l'onglet "job" de la fenetre citoyen (NPE comp1img / comp2img).
-                            Skill.Knowledge,
-                            Skill.Adaptability,
-                            false,
-                            building -> building.getBuildingLevel() >= GovernorConfig.SERVER.minTownHallLevel.get() ? 1 : 0
-                    ),
+                    () -> {
+                        WorkerBuildingModule module = new WorkerBuildingModule(
+                                GOVERNOR.get(),
+                                // Ne PAS utiliser Skill.Intelligence ici (ni en principale ni en secondaire) :
+                                // ses getComplimentary()/getAdverse() renvoient null -> NPE onglet job citoyen.
+                                Skill.Knowledge,
+                                Skill.Adaptability,
+                                false,
+                                building -> building.getBuildingLevel() >= GovernorConfig.SERVER.minTownHallLevel.get() ? 1 : 0
+                        ) {
+                            @Override
+                            public void onColonyTick(IColony colony) {
+                                // Empeche l'embauche automatique native de MineColonies sur le Gouverneur :
+                                // le joueur doit nommer lui-meme son citoyen et choisir son style.
+                                if (getHiringMode() != HiringMode.MANUAL) {
+                                    setHiringMode(HiringMode.MANUAL);
+                                }
+                                super.onColonyTick(colony);
+                            }
+                        };
+                        module.setHiringMode(HiringMode.MANUAL);
+                        return module;
+                    },
                     () -> WorkerBuildingModuleView::new
             );
 
@@ -50,16 +65,13 @@ public class ModGovernorJobs {
             BuildingEntry townHallEntry = ModBuildings.townHall.get();
             if (!townHallEntry.getModuleProducers().contains(GOVERNOR_WORK_MODULE)) {
                 townHallEntry.getModuleProducers().add(GOVERNOR_WORK_MODULE);
-                ColonyGovernorMod.LOGGER.info("[Colony Governor] Attached Governor job to Town Hall.");
+                ColonyGovernorMod.LOGGER.info("[Colony Governor] Attached Governor job (manual hiring) to Town Hall.");
             }
         }
     }
 
     /**
-     * MineColonies stocke les sons des citoyens dans ModSoundEvents.CITIZEN_SOUND_EVENTS, indexes par le
-     * path du job (ex. "builder"). Cette map est remplie une seule fois, pour les jobs de MineColonies :
-     * sans entree "governor", SoundUtils.playSoundAtCitizenWith plante (NPE) des qu'un joueur touche un
-     * Gouverneur. On reutilise les sons du citoyen sans emploi.
+     * Enregistre les sons citoyens pour le job "governor" (reutilise "unemployed" pour eviter le NPE SoundUtils).
      */
     public static void registerCitizenSounds() {
         final String key = GOVERNOR.getId().getPath();

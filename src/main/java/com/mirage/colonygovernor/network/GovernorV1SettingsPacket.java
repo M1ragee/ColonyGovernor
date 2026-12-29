@@ -2,7 +2,9 @@ package com.mirage.colonygovernor.network;
 
 import com.minecolonies.api.colony.IColony;
 import com.mirage.colonygovernor.core.BlueprintArchitect;
+import com.mirage.colonygovernor.core.ColonyDistricts;
 import com.mirage.colonygovernor.core.ColonyFacade;
+import com.mirage.colonygovernor.core.OverloadBoostManager;
 import com.mirage.colonygovernor.core.RoadBuilder;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -12,13 +14,17 @@ import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
 
-/** Paquet client -> serveur dedie aux reglages v1.0 (Auto-Claim, Auto-Chemins, Tracer chemins maintenant). */
+/** Paquet client -> serveur : Auto-Claim, Auto-Chemins, Largeur, Tracer chemins, Quartiers & Boost Surcharge. */
 public record GovernorV1SettingsPacket(ResourceLocation dimension, int colonyId, V1Action action) {
 
     public enum V1Action {
         TOGGLE_AUTO_PATHS,
         TOGGLE_AUTO_CLAIM,
-        BUILD_PATHS_NOW
+        BUILD_PATHS_NOW,
+        PREVIEW_DISTRICTS,
+        ROTATE_DISTRICTS,
+        TOGGLE_OVERLOAD_BOOST,
+        CYCLE_PATH_WIDTH
     }
 
     public static void encode(GovernorV1SettingsPacket msg, FriendlyByteBuf buf) {
@@ -62,6 +68,25 @@ public record GovernorV1SettingsPacket(ResourceLocation dimension, int colonyId,
                 case BUILD_PATHS_NOW -> {
                     int changed = RoadBuilder.connectAllNow(colony);
                     yield Component.translatable("com.colonygovernor.gui.feedback.paths_built", changed);
+                }
+                case PREVIEW_DISTRICTS -> {
+                    ColonyDistricts.startPreview(colony, player);
+                    yield Component.translatable("com.colonygovernor.gui.feedback.districts_preview");
+                }
+                case ROTATE_DISTRICTS -> {
+                    int angle = ColonyDistricts.rotateBaseAngle(colony, 30);
+                    ColonyDistricts.startPreview(colony, player);
+                    yield Component.translatable("com.colonygovernor.gui.feedback.districts_rotated", angle);
+                }
+                case TOGGLE_OVERLOAD_BOOST -> {
+                    boolean next = OverloadBoostManager.toggle(colony);
+                    yield Component.translatable(next
+                            ? "com.colonygovernor.gui.feedback.boost_on"
+                            : "com.colonygovernor.gui.feedback.boost_off");
+                }
+                case CYCLE_PATH_WIDTH -> {
+                    int width = RoadBuilder.cyclePathWidth(colony);
+                    yield Component.translatable("com.colonygovernor.gui.feedback.path_width", width);
                 }
             };
             GovernorNetwork.sendToPlayer(player, StateResponsePacket.fromColony(msg.dimension(), colony, player, feedback));

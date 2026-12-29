@@ -19,6 +19,7 @@ import com.mirage.colonygovernor.core.GovernorProfile;
 import com.mirage.colonygovernor.core.GovernorQuestManager;
 import com.mirage.colonygovernor.core.GovernorRuntime;
 import com.mirage.colonygovernor.core.GovernorTools;
+import com.mirage.colonygovernor.core.GovernorWorkshopQueue;
 import com.mirage.colonygovernor.core.NotificationInbox;
 import com.mirage.colonygovernor.core.OverloadBoostManager;
 import com.mirage.colonygovernor.core.PassiveCoachingManager;
@@ -39,7 +40,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 
-/** Instantane complet v1.0 serveur -> client (retrocompatible ClientCoachingCache + Boost/Claim/Routes/Scroll/Messages). */
+/** Instantane complet v1.5 serveur -> client (protocole 15). */
 public record StateResponsePacket(
         ResourceLocation dimension,
         int colonyId,
@@ -95,6 +96,7 @@ public record StateResponsePacket(
         boolean hasClipboard,
         boolean hasResourceScroll,
         boolean hasBuildTool,
+        boolean hasCraftingTable,
         int securityComplaints,
         int unprotectedBuildings,
         int housingComplaints,
@@ -109,7 +111,6 @@ public record StateResponsePacket(
         List<ProposalView> proposals,
         List<LogEntryView> logs,
         Component feedback,
-        // v1.0 appended fields
         boolean autoPathsEnabled,
         boolean autoClaimEnabled,
         int maxCoachingBonus,
@@ -117,11 +118,15 @@ public record StateResponsePacket(
         int boostAmplifier,
         String boostReasonKey,
         List<CitizenMsgView> citizenMessages,
-        // v1.1 appended fields
         String doctrineId,
         int[] customWeights,
         int childrenCount,
-        List<CandidateView> governorCandidates
+        List<CandidateView> governorCandidates,
+        boolean overloadBoostEnabled,
+        boolean permanentBoostActive,
+        int pathWidth,
+        List<BoostedCitizenView> boostedCitizens,
+        Component liveActivity
 ) {
     private static final int MAX_LIST = 40;
 
@@ -129,12 +134,23 @@ public record StateResponsePacket(
     public record StockView(String label, boolean isItemRow, int count, double ratePerMin) {}
     public record BlockerView(BlockPos buildingPos, Component buildingName, Component itemDescription) {}
     public record QuestView(int id, int amount, Component itemName, Component reason) {}
-    public record CoachedView(int citizenId, String citizenName, String buildingName, String skillsLabel, int statBonus, double xpPerCycle, BlockPos buildingPos) {}
+    public record CoachedView(
+            int citizenId,
+            String citizenName,
+            String buildingName,
+            Component jobName,
+            String skillsLabel,
+            Component skillsDisplay,
+            int statBonus,
+            double xpPerCycle,
+            BlockPos buildingPos
+    ) {}
     public record InboxView(long ageSeconds, boolean unread, Component text) {}
     public record ProposalView(int id, Component title, Component target, Component reason) {}
     public record LogEntryView(long ageSeconds, ColonyRuntime.LogKind kind, Component text) {}
     public record CitizenMsgView(String who, String kindName, String text, BlockPos buildingPos) {}
     public record CandidateView(int citizenId, String name, int intel, int kno, String currentJob, boolean isCurrentGovernor) {}
+    public record BoostedCitizenView(int citizenId, int speedAmp, int hasteAmp, boolean permanent, int durationSeconds, String reasonKey) {}
 
     public static StateResponsePacket notFound(ResourceLocation dimension, int colonyId) {
         return new StateResponsePacket(
@@ -147,12 +163,13 @@ public record StateResponsePacket(
                 0, 0, "com.colonygovernor.gui.diag.ok",
                 0, 0, 0, 0, 1, "com.colonygovernor.gui.diag.ok",
                 0, 0, 0, 0, "com.colonygovernor.gui.vitals.ok",
-                false, false, false,
+                false, false, false, false,
                 0, 0, 0, 0, 0,
                 List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
                 Component.translatable("com.colonygovernor.gui.colony_not_found"),
                 true, true, 25, 0, 0, "", List.of(),
-                "builder", new int[]{4, 4, 4, 3, 3}, 0, List.of()
+                "builder", new int[]{4, 4, 4, 3, 3}, 0, List.of(),
+                true, false, 2, List.of(), Component.empty()
         );
     }
 
@@ -204,7 +221,6 @@ public record StateResponsePacket(
             if (stockViews.size() >= MAX_LIST - 8) break;
             stockViews.add(new StockView(item.displayName(), true, item.count(), item.ratePerMin()));
         }
-        // Append real Resource Scroll missing items directly in the Stocks list
         for (ResourceScrollReader.MissingMaterial mm : ResourceScrollReader.lastMissing(colony)) {
             if (stockViews.size() >= MAX_LIST) break;
             stockViews.add(new StockView("[Scroll] " + mm.displayName(), true, -mm.missingCount(), mm.availableCount()));
@@ -217,7 +233,7 @@ public record StateResponsePacket(
         }
 
         List<QuestView> questViews = new ArrayList<>();
-        for (GovernorQuestManager.RequisitionQuest q : GovernorQuestManager.activeQuests(colony)) {
+        for (GovernorQuestManager.RequisitionQuest q : GovernorQuestManager.visibleQuests(colony)) {
             if (questViews.size() >= MAX_LIST) break;
             questViews.add(new QuestView(q.id(), q.amount(), q.itemName(), q.reason()));
         }
@@ -226,8 +242,8 @@ public record StateResponsePacket(
         for (PassiveCoachingManager.CoachedWorker cw : PassiveCoachingManager.activeCoached(colony)) {
             if (coachedViews.size() >= MAX_LIST) break;
             coachedViews.add(new CoachedView(
-                    cw.citizenId(), cw.citizenName(), cw.buildingName(),
-                    cw.skillsLabel(), cw.statBonus(), cw.xpPerCycle(), cw.buildingPos()));
+                    cw.citizenId(), cw.citizenName(), cw.buildingName(), cw.jobName(),
+                    cw.skillsLabel(), cw.skillsDisplay(), cw.statBonus(), cw.xpPerCycle(), cw.buildingPos()));
         }
 
         List<InboxView> inboxViews = new ArrayList<>();
@@ -267,6 +283,14 @@ public record StateResponsePacket(
                     gc.currentJobName(), gc.isCurrentGovernor()));
         }
 
+        List<BoostedCitizenView> boostedViews = new ArrayList<>();
+        for (OverloadBoostManager.CitizenBoost cb : OverloadBoostManager.activeCitizenBoosts(colony)) {
+            if (boostedViews.size() >= MAX_LIST) break;
+            boostedViews.add(new BoostedCitizenView(
+                    cb.citizenId(), cb.speedAmp(), cb.hasteAmp(),
+                    cb.permanent(), cb.durationSeconds(), cb.reasonKey()));
+        }
+
         return new StateResponsePacket(
                 dimension, colony.getID(), true, canManage,
                 state.colonyName() != null ? state.colonyName() : "",
@@ -291,7 +315,7 @@ public record StateResponsePacket(
                 builderDiag.maxBuilderLevel(), builderDiag.requiredPlanLevel(), builderDiag.statusKey(),
                 vitalsDiag.injuredCount(), vitalsDiag.guardCount(), vitalsDiag.recommendedGuards(),
                 vitalsDiag.foodStock(), vitalsDiag.statusKey(),
-                tools.hasClipboard(), tools.hasResourceScroll(), tools.hasBuildTool(),
+                tools.hasClipboard(), tools.hasResourceScroll(), tools.hasBuildTool(), tools.hasCraftingTable(),
                 complaints.securityComplaints(), complaints.unprotectedBuildings(),
                 complaints.housingComplaints(), complaints.healthComplaints(), complaints.foodComplaints(),
                 goalViews, stockViews, blockerViews, questViews, coachedViews, inboxViews, proposalViews, logViews,
@@ -306,7 +330,12 @@ public record StateResponsePacket(
                 GovernorDoctrine.getPreset(colony).id(),
                 GovernorDoctrine.getCustomWeights(colony),
                 ColonyFacade.countChildren(colony),
-                candidateViews
+                candidateViews,
+                OverloadBoostManager.isEnabled(colony),
+                boostStatus.permanent(),
+                RoadBuilder.getPathWidth(colony),
+                boostedViews,
+                GovernorWorkshopQueue.liveActivity(colony)
         );
     }
 
@@ -367,6 +396,7 @@ public record StateResponsePacket(
         buf.writeBoolean(msg.hasClipboard());
         buf.writeBoolean(msg.hasResourceScroll());
         buf.writeBoolean(msg.hasBuildTool());
+        buf.writeBoolean(msg.hasCraftingTable());
         buf.writeVarInt(msg.securityComplaints());
         buf.writeVarInt(msg.unprotectedBuildings());
         buf.writeVarInt(msg.housingComplaints());
@@ -404,7 +434,9 @@ public record StateResponsePacket(
             buf.writeVarInt(c.citizenId());
             buf.writeUtf(c.citizenName());
             buf.writeUtf(c.buildingName());
+            buf.writeComponent(c.jobName());
             buf.writeUtf(c.skillsLabel());
+            buf.writeComponent(c.skillsDisplay());
             buf.writeVarInt(c.statBonus());
             buf.writeDouble(c.xpPerCycle());
             buf.writeBlockPos(c.buildingPos());
@@ -430,7 +462,6 @@ public record StateResponsePacket(
         }
         buf.writeComponent(msg.feedback());
 
-        // v1.0 fields
         buf.writeBoolean(msg.autoPathsEnabled());
         buf.writeBoolean(msg.autoClaimEnabled());
         buf.writeVarInt(msg.maxCoachingBonus());
@@ -444,7 +475,7 @@ public record StateResponsePacket(
             buf.writeUtf(cm.text());
             buf.writeBlockPos(cm.buildingPos());
         }
-        // v1.1 fields
+
         buf.writeUtf(msg.doctrineId() != null ? msg.doctrineId() : "builder");
         int[] cw = (msg.customWeights() != null && msg.customWeights().length == 5)
                 ? msg.customWeights() : new int[]{4, 4, 4, 3, 3};
@@ -461,6 +492,20 @@ public record StateResponsePacket(
             buf.writeUtf(cv.currentJob());
             buf.writeBoolean(cv.isCurrentGovernor());
         }
+
+        buf.writeBoolean(msg.overloadBoostEnabled());
+        buf.writeBoolean(msg.permanentBoostActive());
+        buf.writeVarInt(msg.pathWidth());
+        buf.writeVarInt(msg.boostedCitizens().size());
+        for (BoostedCitizenView bc : msg.boostedCitizens()) {
+            buf.writeVarInt(bc.citizenId());
+            buf.writeVarInt(bc.speedAmp());
+            buf.writeVarInt(bc.hasteAmp());
+            buf.writeBoolean(bc.permanent());
+            buf.writeVarInt(bc.durationSeconds());
+            buf.writeUtf(bc.reasonKey() != null ? bc.reasonKey() : "");
+        }
+        buf.writeComponent(msg.liveActivity() != null ? msg.liveActivity() : Component.empty());
     }
 
     public static StateResponsePacket decode(FriendlyByteBuf buf) {
@@ -520,6 +565,7 @@ public record StateResponsePacket(
         boolean hasClipboard = buf.readBoolean();
         boolean hasResourceScroll = buf.readBoolean();
         boolean hasBuildTool = buf.readBoolean();
+        boolean hasCraftingTable = buf.readBoolean();
         int securityComplaints = buf.readVarInt();
         int unprotectedBuildings = buf.readVarInt();
         int housingComplaints = buf.readVarInt();
@@ -546,8 +592,8 @@ public record StateResponsePacket(
         List<CoachedView> coached = new ArrayList<>(nCoached);
         for (int i = 0; i < nCoached; i++) {
             coached.add(new CoachedView(
-                    buf.readVarInt(), buf.readUtf(), buf.readUtf(), buf.readUtf(),
-                    buf.readVarInt(), buf.readDouble(), buf.readBlockPos()));
+                    buf.readVarInt(), buf.readUtf(), buf.readUtf(), buf.readComponent(),
+                    buf.readUtf(), buf.readComponent(), buf.readVarInt(), buf.readDouble(), buf.readBlockPos()));
         }
 
         int nInbox = Math.min(buf.readVarInt(), MAX_LIST);
@@ -591,6 +637,18 @@ public record StateResponsePacket(
                     buf.readUtf(), buf.readBoolean()));
         }
 
+        boolean overloadBoostEnabled = buf.readBoolean();
+        boolean permanentBoostActive = buf.readBoolean();
+        int pathWidth = buf.readVarInt();
+        int nBoosted = Math.min(buf.readVarInt(), MAX_LIST);
+        List<BoostedCitizenView> boostedCitizens = new ArrayList<>(nBoosted);
+        for (int i = 0; i < nBoosted; i++) {
+            boostedCitizens.add(new BoostedCitizenView(
+                    buf.readVarInt(), buf.readVarInt(), buf.readVarInt(),
+                    buf.readBoolean(), buf.readVarInt(), buf.readUtf()));
+        }
+        Component liveActivity = buf.readComponent();
+
         return new StateResponsePacket(
                 dimension, colonyId, found, canManage, colonyName, mode, governorName,
                 governorInt, governorKno, actionBudget, coachingStatBonus, coachingXpPerCycle,
@@ -603,11 +661,12 @@ public record StateResponsePacket(
                 courierStaffed, courierBuilt, courierStatusKey,
                 builderStaffed, builderBuilt, builderFree, builderMaxLevel, builderReqLevel, builderStatusKey,
                 injuredCitizens, guardCount, recommendedGuards, foodStock, vitalsStatusKey,
-                hasClipboard, hasResourceScroll, hasBuildTool,
+                hasClipboard, hasResourceScroll, hasBuildTool, hasCraftingTable,
                 securityComplaints, unprotectedBuildings, housingComplaints, healthComplaints, foodComplaints,
                 goals, stocks, blockers, quests, coached, inbox, proposals, logs, feedback,
                 autoPathsEnabled, autoClaimEnabled, maxCoachingBonus, boostedWorkersCount, boostAmplifier, boostReasonKey, citizenMsgs,
-                doctrineId, customWeights, childrenCount, candidates
+                doctrineId, customWeights, childrenCount, candidates,
+                overloadBoostEnabled, permanentBoostActive, pathWidth, boostedCitizens, liveActivity
         );
     }
 

@@ -445,3 +445,157 @@ Pour ajouter une fonction : créer une `GovernorPolicy` et l'ajouter à `POLICIE
   - `core/ArchitectPolicy.java` (socle de départ immuable `Bâtisseur N1 -> Bûcheron -> Mine`, démographie naturelle `Résidences -> Enfants -> École -> Bibliothèque` sans forcer la Taverne, sécurité par quartier -> Quartier Militaire `Caserne / Archerie / Combat Academy`, pondération par Doctrine).
   - `GovernorSavedData.java` (persistance `doctrines`, `customWeights`, `districtAngles`).
   - `network/GovernorNetwork.java` (protocole `"11"`), `network/StateResponsePacket.java`, `client/WindowGovernor.java`, `gui/window_governor.xml` (6ᵉ onglet Guide `?`, sélecteur de Doctrine, 5 boutons piliers Custom, panneau de Nomination citoyen), `ColonyGovernorMod.java`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : **v1.2.0** « Recrutement Manuel, Refonte Visuelle MineColonies & Guide Chapitré » (protocole `11` inchangé).
+  Corrections & Refonte UX :
+  1. **Fin de l'embauche auto du Gouverneur à la pose de l'HdV** (`ModGovernorJobs.java`) : `GOVERNOR_WORK_MODULE` instancie un `WorkerBuildingModule` verrouillé en `HiringMode.MANUAL` dès sa création et ré-imposé dans `onColonyTick(IColony)` avant `super.onColonyTick(colony)`. `ColonyFacade.appointGovernor()` cible directement `th.getModule(ModGovernorJobs.GOVERNOR_WORK_MODULE)` et renvoie un message explicite si l'HdV est trop bas.
+  2. **Refonte visuelle 100 % DA MineColonies (`420×248`)** : 14 textures pixel-art parchemin/bois/sceau doré (`governor_bg.png`, `tab_normal/active.png` en rubans marque-pages larges, `card_panel.png`, `banner_panel.png`, boutons parchemin à encre brun foncé et sceaux vert/rouge).
+  3. **Navigation fluide à 7 onglets complets** (`Accueil`, `Gouv.`, `Plan`, `Stocks`, `Citoyens`, `Journal`, `Guide ?`) :
+     - `Accueil` épuré en 2 cartes visuelles + bannière d'action rapide vers la nomination.
+     - `Gouv.` dédié (2 colonnes : 6 boutons Personnalité + 5 piliers Perso à gauche ; liste scrollable des citoyens triés par `INT+KNO` à droite, sans aucune superposition).
+     - `Guide ?` chapitré (sommaire 7 chapitres à gauche + page lisible à droite avec 12 lignes courtes `≤ 40` caractères visibles par chapitre, zéro mot coupé).
+  Fichiers livrés : `ModGovernorJobs.java`, `core/ColonyFacade.java`, `network/GovernorDoctrinePacket.java`, `client/WindowGovernor.java`, `ColonyGovernorMod.java`, `gui/window_governor.xml`, 14 textures PNG, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-22 (Gemini) : **v1.2.1** « Routes intelligentes (portes, limites colonie, L1+), Cohésion des Quartiers & Logistique Post-Socle ».
+  Fichiers modifiés :
+  - `core/RoadBuilder.java` : pathfinding A* contraint à `colony.isCoordInColony`, budget `6000` nœuds (`HEURISTIC_WEIGHT = 1.25`), traversée des forêts (ignore `BlockTags.LOGS` pour le sol), détection des vraies portes (`BlockTags.DOORS` / `FENCE_GATES`) ou `HORIZONTAL_FACING` de la hutte avec départ 2 blocs dehors au sol, déclenchement strictement sur bâtiment `L1+` sans `WorkOrder` actif, suivi `(pos -> niveau)` uniquement en cas de succès (réparation auto après upgrade).
+  - `core/BlueprintArchitect.java` : suppression de l'appel à `RoadBuilder.connectBuilding` à la pose L0 (le Bâtisseur ne détruit plus la route pendant le chantier).
+  - `core/ColonyDistricts.java` : ancrage sur le 1ᵉʳ bâtiment bâti du même quartier + marge anti-mélange (`14` blocs) entre quartiers différents.
+  - `core/ArchitectPolicy.java` : propose l'**Entrepôt** (`warehouse`, priorité `90 + pLog`) puis la 1ʳᵉ **Cabane de Courier** (`deliveryman`, priorité `88 + pLog`) dès le socle `Bâtisseur N1 -> Bûcheron -> Mine` en place.
+  - `ColonyGovernorMod.java`, `en_us.json`, `fr_fr.json`, `docs/AI_CONTEXT.md`.
+- 2026-12-23 (Gemini) : **v1.3.0** « Présence & Visuel : Skin du Gouverneur, Tournées d'Inspection & Aperçu/Rotation des 8 Quartiers » (protocole `11` inchangé).
+  Nouveautés :
+  1. **Skin dédié au Gouverneur (`JobGovernor.java`, `client/GovernorModelType.java`, `client/ClientGovernorEvents.java`, `governor_male.png`, `governor_female.png`)** :
+     - Enregistre un `IModelType` (`colonygovernor:governor`) dans `IModelTypeRegistry` au `FMLClientSetupEvent` (côté client uniquement, 100 % sûr en serveur dédié).
+     - Applique automatiquement une tenue médiévale bleu nuit/bordeaux/or avec parchemin à la ceinture (homme et femme) dès le recrutement, et restaure le skin normal au licenciement.
+  2. **Tournées d'inspection physiques (`EntityAIWorkGovernor.java`)** :
+     - Machine d'états 4 phases (`RETURN_HOME`, `AT_TOWN_HALL`, `WALK_TO_TARGET`, `INSPECT_TARGET`) avec le Registre du Gouverneur en main.
+     - Visite prioritairement les chantiers actifs (`hasWorkOrderFor`), puis l'Entrepôt, puis une rotation des bâtiments L1+ (rayon max `140` blocs, historique récent de 8 arrêts, timeout de sécurité 85s).
+  3. **Aperçu visuel & rotation manuelle des 8 quartiers (`core/ColonyDistricts.java`, `network/GovernorV1SettingsPacket.java`, `client/WindowGovernor.java`, `gui/window_governor.xml`, `ColonyGovernorMod.java`)** :
+     - Boutons **`Quartiers`** et **`Pivoter 30°`** dans l'onglet *Plan* : particules colorées au sol pendant 15s (`ServerLevel.sendParticles` longue distance, compatible shaders/OptiFine/Embeddium, visibles uniquement par le joueur demandeur) + légende cardinale et coordonnées dans le chat.
+     - Rotation persistée dans `GovernorSavedData`.
+- 2026-12-24 (Gemini) : **v1.4.0** « Simulation & Crises : Upgrades Intelligents, Suivi Université, Crise Raid, Réparations Strictement Fonctionnelles & Relogement Auto » (protocole `11` inchangé).
+  Nouveautés :
+  1. **Upgrades intelligents (`core/ArchitectPolicy.java`)** :
+     - Densifie les Maisons existantes (`N1 -> N2 -> N3`) dès que les lits saturent et que `maxBuilderLevel >= 2`, au lieu d'empiler des maisons N1.
+     - Propose l'amélioration ciblée de Ferme/Restaurant (si nourriture tendue), Tours de Garde/Caserne, Université et Bûcheron/Mine (N2 à 8+ citoyens, N3 à 16+ citoyens) sans saturer la file des Bâtisseurs (`workOrders < 2`).
+  2. **Suivi actif de l'Université (`core/UniversityResearchAdvisor.java`)** :
+     - Détecte quand une `BuildingUniversity` L1+ n'a aucune recherche en cours, parcourt `IGlobalResearchTree` (`canResearch` + `isResearchRequirementsFulfilled`), recommande la recherche alignée avec la Doctrine active et crée automatiquement jusqu'à 2 réquisitions `research:*` (nettoyées dès qu'une recherche démarre).
+  3. **Gestion de Crise Raid (`core/RaidCrisisManager.java`)** :
+     - Surveille `IRaiderManager.isRaided()` et `willRaidTonight()`. Pendant un raid : alerte urgente, pause des nouvelles poses/upgrades non urgents dans `ArchitectPolicy` et des routes/relogements, réquisition d'urgence de rations si la nourriture est critique (`raid_supply:food`, nettoyée à la fin du raid).
+  4. **Réparations strictement fonctionnelles (`core/FunctionalRepairPolicy.java`)** :
+     - Ignore totalement les dégâts esthétiques (murs/toits/vitres). Ne lance `building.requestRepair(BlockPos.ZERO)` (hors raid actif) que sur perte fonctionnelle réelle : bloc de hutte détruit, lits détruits (`LivingBuildingModule` + `BedHandlingModule`), 0 four intact (`FurnaceUserModule`), ou 0 rack fonctionnel dans un Entrepôt (`IBuildingContainer.getContainers()`).
+  5. **Relogement de proximité automatique (`core/HousingPolicy.java`)** :
+     - Désormais actif en mode `AUTO` (gain >= `16` blocs avec `smartHousingMatching`, sinon `24` blocs) tout en restant en proposition en mode `CONSEIL` et en pause pendant les raids.
+- 2026-12-24 (Gemini) : **v1.4.1** « Correctif Routes Auto & Précision Devant les Portes » (`core/RoadBuilder.java`).
+  Causes identifiées :
+  1. `stepAutoConnect()` faisait `return placed;` dès le 1er bâtiment éligible même en cas d'échec (`placed == 0`, ex. chunk déchargé, chemin déjà tracé ou bâtiment mitoyen `< 5` blocs) → blocage définitif en tête de file empêchant de tracer tout nouveau bâtiment fini après lui.
+  2. `findGroundY()` s'appuyait sur `Heightmap.MOTION_BLOCKING_NO_LEAVES` (butait sur les auvents/balcons/porches).
+  3. `collectBuildingBoxes()` élargissait chaque boîte de `+1` bloc et `carveDirtPath()` refusait toute pose dans cette marge, laissant 1 à 2 blocs d'herbe devant la porte.
+  Corrections :
+  - `RETRY_AFTER` (`60 s` échec A*, `20 s` chunk déchargé, réinitialisé sur montée de niveau ou clic manuel `connectAllNow`) + continuation jusqu'à `4` vérifications par cycle + `ConnectOutcome(connected, placed, transientUnloaded, reason)`.
+  - `findTargetCandidates()` privilégie les bâtiments déjà connectés au réseau (jusqu'à `3` cibles testées si une route est bloquée).
+  - Détection précise de la vraie porte extérieure au rez-de-chaussée (`DOUBLE_BLOCK_HALF.LOWER`, test des 2 côtés perpendiculaires de la porte, rejet des portes intérieures couvertes des 2 côtés, bonus portes doubles & perron/escalier/lanterne), marche jusqu'au premier sol convertible via `findWalkableGroundNearY`, et `apron` extérieur autorisé jusque contre le bas du perron sans jamais toucher la boîte brute ni les escaliers/dalles.
+  - Notification & log serveur à chaque route tracée automatiquement.
+- 2026-12-24 (Gemini) : **v1.5.0** « Coaching 2 Lignes, Boost Progressif & Permanent 99/99, Passerelles Bois, Champs Fermier & Finitions CurseForge » (protocole `12`).
+  Nouveautés :
+  1. **Refonte onglet Coaching sur 2 lignes (`PassiveCoachingManager.java`, `StateResponsePacket.java`, `ClientCoachingCache.java`, `WindowGovernor.java`, `window_governor.xml`)** :
+     - Chaque carte de `coachedList` passe à `25 px` sur 2 lignes : Ligne 1 = **Nom du citoyen — Métier traduit** (`IJob.getNameTagDescription()` avec repli sur le nom du bâtiment), Ligne 2 = **`+X` + les 2 stats boostées traduites** (`com.colonygovernor.skill.*`).
+     - Le badge natif dans la fenêtre citoyen (`ClientCoachingCache`) affiche aussi les compétences traduites.
+  2. **Boost Vitesse/Hâte progressif selon `INT + KNO` & Permanent à 99/99 (`OverloadBoostManager.java`)** :
+     - Paliers par moyenne `(INT + KNO) / 2` : `1–29` Vitesse I (Bâtisseurs/Gardes), `30–59` Vitesse I + Hâte I (+Couriers), `60–89` Vitesse II + Hâte I, `90–98` Vitesse II + Hâte II (+Nourriture en tension).
+     - **Palier 99/99 (Âge d'or)** : **Vitesse I + Hâte I permanents** sur tous les travailleurs actifs (renouvelés chaque cycle sans coupure ; passent à **Vitesse II + Hâte II** en surcharge ou raid).
+     - Interrupteur **`Boost : ON/OFF`** par colonie dans l'onglet *Citoyens*, persisté dans `GovernorSavedData`.
+  3. **Passerelles en bois & largeur des routes en jeu (`RoadBuilder.java`, `GovernorV1SettingsPacket.java`, `GovernorSavedData.java`)** :
+     - A* franchit désormais les ruisseaux de **1 à 4 blocs** (`waterSpanAlongAxis` vérifiant 2 berges solides, refuse rivières larges/lacs/océans) et pose des passerelles en dalles de chêne supérieures (`OAK_SLAB` `TOP`, non waterlogged) à la largeur configurée.
+     - Bouton **`Larg. : 1 / 2 / 3`** dans l'onglet *Plan* (persisté par colonie).
+  4. **Suivi des champs du Fermier (`FarmerFieldMonitor.java`, `GovernorEngine.java`, `GovernorQuestManager.java`)** :
+     - Inspecte `BuildingFarmer$FarmerFieldsModule` et `FarmField` : alerte + réquisition `farm_field:*` si une Ferme L1+ n'a aucun champ assigné, alerte dédiée si tous les champs assignés n'ont aucune graine configurée.
+  5. **Finitions CurseForge** : `mod_version=1.5.0` dans `gradle.properties`, `logoFile="logo.png"` dans `META-INF/mods.toml`, et emblème `logo.png` (`512×512`).
+- 2026-12-24 (Gemini) : **v1.5.1** « Icônes de Potion Fiche Citoyen (zéro particule), Urbanisme 3 Couronnes / Entrepôt Central, Espacement Mur-à-Mur & Audit d'Activité Bûcheron » (protocole `13`).
+  Nouveautés :
+  1. **Effets de potion du Gouverneur sans particules (`ModGovernorEffects.java`, `OverloadBoostManager.java`, `StateResponsePacket.java`, `ClientCoachingCache.java`, `MainWindowCitizenMixin.java`, `WindowGovernor.java`)** :
+     - Enregistrement du `MobEffect` dédié `colonygovernor:governor_boon` (*Élan du Gouverneur*, icône `18×18` `textures/mob_effect/governor_boon.png`), appliqué en parallèle de Vitesse / Hâte avec `visible = false` (**zéro particule en jeu**) et `showIcon = true`.
+     - Lors d'un **clic droit sur un citoyen** (`MainWindowCitizen`), affiche jusqu'à 3 icônes `16×16` en bas à droite (Élan du Gouverneur, Vitesse `I/II`, Hâte `I/II`) ; cliquer sur une icône bascule le texte de détail/durée (ou *Permanent 99/99*).
+     - Marqueur compact `⚡I/II` sur la ligne 2 de l'onglet *Citoyens* dans `WindowGovernor`.
+  2. **Urbanisme en 3 couronnes & Entrepôt central (`ColonyDistricts.java`, `BlueprintArchitect.java`, `GovernorConfig.java`)** :
+     - Couronne 1 (`12–28` blocs) : Entrepôt (priorité absolue au centre + tolérance de pente `5` blocs), Couriers, Restaurant, Bâtisseur, Hôpital.
+     - Couronne 2 (`24–54` blocs) : Artisans, Maisons/Taverne, Savoir.
+     - Couronne 3 (`38–82` blocs) : Agricole, Extraction, Militaire.
+     - Scan initial démarrant à la couronne préférée de chaque quartier (`preferredScanMinRadius`) afin que Fermes/Mines/Bûcherons n'occupent plus le centre-ville.
+     - Marge mur-à-mur réelle `buildingSpacingMargin = 7` blocs (configurable `4..16`, `12` blocs autour des Fermes, `8` blocs autour de l'HdV) + courbe en cloche (`bellCurveScore`) + pénalité mur-à-mur universelle.
+  3. **Audit d'activité réelle des travailleurs & Bûcheron (`CitizenPulseMonitor.java`)** :
+     - Vérifie sur chaque `BuildingLumberjack` L1+ si la zone restreinte (`shouldRestrict`) est vide, s'il n'y a plus d'arbres dans un rayon de `32` blocs, ou si la replantation est coupée.
+     - Détecte en journée (hors pluie/raid/maladie) les récolteurs continus immobiles (`<= 2` blocs sur `4` cycles consécutifs) et remonte les signaux avec localisation dans l'onglet *Citoyens*.
+- 2026-12-27 (Gemini) : **v1.5.2** « Agriculture Autonome : Champs Blueprint/Épouvantail à Capacité Max & Choix Automatique des Cultures » (protocole `13` inchangé).
+  Signatures MineColonies `1.1.1323` vérifiées au `javap` :
+  - `BuildingExtensionsModule` (`getOwnedExtensions()`, `getFreeExtensions()`, `canAssignExtension()`, `assignExtension()`, `markDirty()`).
+  - `FarmField` (`create(BlockPos, Level)`, `getSeed()`, `setSeed(ItemStack)`, `setRadius(Direction, int)`, `isValidPlacement(IColony)`).
+  - `BlockScarecrow` (`ModBlocks.blockScarecrow`, ID `minecolonies:blockhutfield`, `HALF`, exige `isFaceSturdy(Direction.UP)` dessous).
+  - `WorkOrderDecoration.create(WorkOrderType, packName, path, translationKey, location, rotation, mirror, currentLevel)`.
+  Nouveautés :
+  1. **Résolution de schémas de champs du Structure Pack (`BlueprintArchitect.java`)** : `resolveFieldBlueprint(colony)` détecte les blueprints de champs contenant `ModBlocks.blockScarecrow` (`<= 17×17` prioritaire, puis `<= 23×23` et noms usuels).
+  2. **Exploitation à capacité maximale par Fermier (`FarmerFieldMonitor.java`)** :
+     - Assigne automatiquement tous les champs libres à proximité jusqu'à `min(5, buildingLevel)` champs par Ferme.
+     - Choisit et diversifie automatiquement les cultures (`FarmField.setSeed`) à partir des graines en stock (Entrepôt, HdV, racks des Fermes : Blé, Carottes, Pommes de terre, Betteraves, cultures MineColonies et `CropBlock` moddés ; repli sur Blé si stock vide).
+     - En mode `AUTO` + `Auto-Pose ON`, crée les champs manquants jusqu'à la capacité max : **Mode 1** lance un `WorkOrderDecoration` du champ stylisé du pack actif (construit par le Bâtisseur), **Mode 2** (repli si le pack n'a pas de schéma de champ) pose un `BlockScarecrow` du stock sur un `9×9` fertile plat avec dalle de chêne supérieure waterlogged dessous pour irriguer sans trou d'eau, puis enregistre et assigne le `FarmField`.
+- 2026-12-27 (Gemini) : **v1.6.0** « Atelier de Départ (Table de Craft Survie) & Livraison Directe au Bâtisseur » (protocole `14`).
+  Nouveautés :
+  1. **Détection Table de craft & helpers de livraison (`GovernorTools.java`, `StateResponsePacket.java`, `WindowGovernor.java`)** :
+     - `GovernorTools.ToolSet` inclut `hasCraftingTable` : détecte une Table de craft dans le coffre de l'HdV/Entrepôt **ou posée physiquement dans/à côté de l'Hôtel de Ville**.
+     - Ajout `storageSnapshot`, `countMatching`, `extractMatching`, `insertIntoBuilding`, `canAcceptItem`.
+     - Badge **Établi / Bench** affiché sur `toolsLine` dans l'onglet *Gén.*.
+  2. **Atelier de Départ & Livraison Directe (`StarterWorkshopPolicy.java`, `GovernorEngine.java`, `GovernorConfig.java`)** :
+     - **Livraison directe (0 Courier, ou secours Bâtisseur si Couriers surchargés) :** distribue directement depuis l'HdV/Entrepôt le bois, la cobblestone, les matériaux de chantier (`BuildingBuilder.getNeededResources()`, y compris la 1ʳᵉ Cabane de Bâtisseur L0) et les outils/stacks demandés (`IBuilding.getOpenRequestsByRequestableType()`).
+     - **Craft 100 % survie avec Table de craft :** moteur récursif (profondeur max 3 sur `RecipeType.CRAFTING`, ex. `Bûches → Planches → Bâtons → Outils pierre/bois`, `Planches → Escaliers/Dalles/Portes/Clôtures`, `Cobblestone → Escaliers/Murets`, `Charbon + Bâtons → Torches`) avec validation atomique et consommation exacte des matières premières.
+     - **Relais automatique aux artisans MineColonies :** coupe les outils dès qu'un Forgeron est bâti, les blocs bois complexes dès la Scierie, et les blocs pierre dès le Maçon.
+     - Option serveur `v1.enableStarterWorkshop = true`.
+- 2026-12-27 (Gemini) : **v1.6.1** « Répondeur Natif Gouverneur, Atelier Corrigé (FR/EN + StackList), Animations Physiques & Activité en Direct » (protocole `15`).
+  Signatures MineColonies `1.1.1323` vérifiées au `javap` :
+  - `AbstractRequestResolver<IDeliverable>`, `IRequestResolverFactory<GovernorRequestResolver>`, `StandardFactoryController.registerNewFactory(...)` (`getSerializationId = 28641`), `IRequestManager.onProviderAddedToColony(...)`, `reassignRequest(...)`, `updateRequestState(..., RequestState.RESOLVED)`, `overruleRequest(...)`, `ItemStorage.getItemStack()`, `StackList.getStacks()`.
+  Nouveautés & correctifs :
+  1. **Répondeur officiel « Gouverneur » (`GovernorRequestResolver.java`, `GovernorRequestResolverFactory.java`)** :
+     - Enregistré avec priorité `50` (après Entrepôt/Couriers et artisans dédiés, avant le Joueur) : MineColonies affiche désormais **Gouverneur** dans la colonne Répondeur des requêtes.
+     - Récupère automatiquement les requêtes bloquées sur le Joueur (`reclaimEligiblePlayerRequests`) dès que les ingrédients ou l'Établi sont déposés à l'HdV.
+  2. **Correction complète craft & livraison (`StarterWorkshopPolicy.java`, `GovernorWorkshopQueue.java`, `GovernorTools.java`)** :
+     - Lecture directe de `BuildingBuilderResource.getItemStack()` (fin du bug de résolution par nom traduit en français).
+     - Support complet `Tool`, `Stack` et `StackList`, livraison directe depuis l'HdV même si des Couriers existent (les Couriers ne lisent pas l'HdV), et clôture réelle de la requête (`RESOLVED` / `overruleRequest`).
+     - Filet de sécurité serveur (`tickFailSafe`, timeout 35s) et restitution propre des items en main sur arrêt serveur / annulation de requête.
+  3. **Animations physiques & Activité en direct (`EntityAIWorkGovernor.java`, `StateResponsePacket.java`, `WindowGovernor.java`)** :
+     - Craft animé face à la Table de craft (gestes de bras `swing` + sons `WOOD_HIT` / `VILLAGER_WORK_TOOLSMITH`).
+     - Livraison animée avec l'**item réel tenu en main**, marche jusqu'à la hutte du demandeur, geste de remise + son `ITEM_PICKUP`.
+     - Ligne **Activité en direct** sur l'onglet *Gén.* (craft/livraison/tournée en cours ou diagnostic d'ingrédient/Établi manquant) + notifications non masquées dans le Journal et le Chat.
+- 2026-12-27 (Gemini) : **v1.6.2** « Correctif Critique Atelier & Répondeur (signe getMissingFromPlayer + IItemHandler direct + IDeliverable universel) » (protocole `15` inchangé).
+  Causes racines prouvées au `javap -c` :
+  1. **`BuildingBuilderResource.getMissingFromPlayer()` retourne `(amountPlayer + amountAvailable) - getAmount()` (NÉGATIF quand des matériaux manquent !)** → `StarterWorkshopPolicy` et `ResourceScrollReader` ignoraient 100 % des matériaux manquants du Bâtisseur. Corrigé avec `Math.max(0, res.getAmount() - res.getAvailable() - res.getAmountInDelivery())`.
+  2. **`AbstractBuilding.getHandlers()` renvoie `Collections.emptyList()` si aucun citoyen n'est assigné** → `GovernorTools.buildingHandlers()` interroge désormais directement `ForgeCapabilities.ITEM_HANDLER` sur `getTileEntity()` (coffre de hutte en premier) et `getContainers()` (racks), en plus de `getHandlers()`, et élargit la recherche d'Établi à 12 blocs autour de l'Hôtel de Ville.
+  3. **Correspondance universelle `IDeliverable` (`StarterWorkshopPolicy`, `GovernorRequestResolver`)** :
+     - Utilise `TypeConstants.DELIVERABLE`, `TypeConstants.ITOKEN`, `TypeConstants.ILOCATION` et `IBuildingBasedRequester.getBuilding(...)`.
+     - `reclaimEligiblePlayerRequests` scanne directement `getPlayerResolver().getAllAssignedRequests()` et `getRetryingRequestResolver().getAllAssignedRequests()` (+ log d'audit compact `Workshop audit`).
+     - Gère **tous** les types `IDeliverable` (`Stack`, `MinimumStack`, `StackList`, `Tag`, `Tool`, `Food`, `Burnable`) via `deliverable.matches(...)` + `IConcreteDeliverable.getRequestedItems()` + `IRequest.getDisplayStacks()`.
+     - Clôture aussi les requêtes ouvertes correspondantes lors d'un pré-approvisionnement Bâtisseur (`AbstractBuilding.overruleNextOpenRequestWithStack`).
+- 2026-12-29 (Gemini) : **v1.6.3** « Synchronisation Répondeur Gouverneur & Fin des Requêtes Doublons du Bâtisseur » (protocole `15` inchangé).
+  Causes racines confirmées au `javap -c` + `latest.log` :
+  1. `AbstractBuilding.overruleNextOpenRequestWithStack(...)` ne ferme qu'UNE requête `RequestState.IN_PROGRESS` et strictement `isRequestStuck()` (`playerResolver`/`retryingResolver`), ignorant les requêtes `ASSIGNED`/`CREATED`/`GovernorRequestResolver`.
+  2. `StarterWorkshopPolicy.evaluate()` ne vérifiait pas le stock physique déjà déposé dans la Cabane de Bâtisseur (`countPhysicalItemInBuilding`) ni si une requête ouverte existait déjà (`tryClaimOpenRequest`) — il vidait l'HdV en mode anonyme (`requestToken = null`), laissant la requête ouverte affichée sur `Player`.
+  3. Plafond de livraison à `32` / craft à `16` laissant des requêtes partielles, et `Workshop audit` sautait les requêtes filtrées (`hasChildren`/`!IDeliverable`) avant de remplir `sample=[]`.
+  Correctifs :
+  - `core/GovernorTools.java` : ajout `physicalBuildingHandlers()` (dédupliqué par `BlockPos` pour zéro double-comptage) et `countPhysicalItemInBuilding()`.
+  - `core/GovernorWorkshopQueue.java` : clôture/réconciliation de TOUTES les requêtes ouvertes correspondantes du bâtiment (`ASSIGNED`, `CREATED`, `IN_PROGRESS`, `Governor`/`Player`/`Retrying`), registre `recentDeliveries` (3 min) + tâches `alreadyDelivered` pour clore proprement les requêtes doublons tardives du Bâtisseur sans double retrait en stock, `MAX_QUEUE_SIZE = 16`, `markDirty()` sur bâtiment et `IRequestManager`.
+  - `core/GovernorRequestResolver.java` : `tryClaimOpenRequest()` appelé par `StarterWorkshopPolicy` avant tout pré-approvisionnement anonyme, réclamation jusqu'à `8` requêtes/cycle, et audit `Workshop audit` complet loguant chaque requête ignorée et sa raison.
+  - `core/StarterWorkshopPolicy.java` : plafond `64` items en livraison & craft, `effectiveAvailable = Math.max(res.getAvailable(), inBuilding)`, priorité `findRecentDeliveryCover` et `tryClaimOpenRequest`.
+- 2026-12-29 (Gemini) : **v1.6.4** « Audit Global, Inventaire Citoyen Gouverneur, Auto-Craft des Huttes (`blockhut*`), Lisibilité Quêtes & Routes 2 Passes » (protocole `15` inchangé).
+  Bugs corrigés :
+  1. **Inventaire personnel du Gouverneur ignoré (`GovernorTools.java`)** : `colonyStorageHandlers()` / `countTownHallItem()` / `countTownHallMatching()` ne lisaient plus `buildingHandlers()` dès qu'un coffre d'HdV existait → un bloc ou outil donné directement au PNJ Gouverneur était invisible pour les requêtes, les quêtes et `inspect()`. Ajout de `governorCitizenHandlers()` (réflexion cachée `getInventory()`, `IItemHandler` ou `InvWrapper(Container)`), séparation stricte `physicalStorageHandlers()` (dépôts coffres/racks) vs `colonyStorageHandlers()` (lecture/consommation), protection 2 passes contre la consommation d'items abîmés/enchantés + rollback atomique dans `consumeItem()`.
+  2. **Requêtes orphelines après rechargement / échec en cours de route (`GovernorRequestResolver.java`, `GovernorWorkshopQueue.java`, `EntityAIWorkGovernor.java`, `GovernorEngine.java`)** : ajout de `resumeOrphanedGovernorRequests()` (reprend ou relâche toute requête restée assignée à `GovernorRequestResolver` sans tâche mémoire), `failAndReleaseActive()` sur échec de pickup/craft/cible disparue, et `reservedRawInputs()` pour éviter d'engager les mêmes matières premières sur deux crafts simultanés.
+  3. **Rafraîchissement instantané & Resource Scroll cohérent (`StateResponsePacket.java`, `ResourceScrollReader.java`)** : `GovernorQuestManager.refresh()` appelé à l'ouverture/refresh du GUI ; `ResourceScrollReader` déduit désormais les blocs déjà déposés physiquement dans la Cabane de Bâtisseur.
+  4. **Auto-craft des blocs de hutte `blockhut*` (`StarterWorkshopPolicy.java`, `GovernorQuestManager.java`, `GovernorWorkshopQueue.java`)** : en mode `AUTO` avec Établi et matières premières, le Gouverneur crafte lui-même ses `blockhut*` (`MAX_CRAFT_DEPTH = 4`, réserve `1` `structurize:sceptergold` pour ne jamais consommer le dernier Outil Bâtir du joueur, crafte un neuf depuis `1 cobble + 2 sticks` + outils en bois/coffre/bottes cuir si besoin, dépôt `depositOnly` à l'HdV avec repli inventaire Gouverneur si coffres pleins).
+  5. **Lisibilité onglet Quêtes / Réquisitions (`window_governor.xml`, `WindowGovernor.java`, `en_us.json`, `fr_fr.json`)** : cartes bordées 2 lignes (`questLine1` + `questLine2` pleine largeur sous le bouton *Livrer*), suppression de la répétition *Pour poser X (…)*, troncature propre `ellipsizePlain()`, textes `scroll_row` et `blockerText` raccourcis.
+  6. **Correctif Routes (`RoadBuilder.java`)** : jusqu'à 3 entrées candidates par bâtiment, A* en 2 passes (Passe 1 stricte dy≤1 / pont ≤6 / pénalité champs ; Passe 2 repli dy≤2 / pont ≤8 / pelouses à ciel ouvert sans modifier d'autres bâtiments), gestion `SEAGRASS`/`KELP`, bouton manuel *Tracer Routes* réinitialisant `done` + `retries`, diagnostics A* détaillés (`exp`, `minD`, `blk[raw,border,slope,water,unld]`).
+- 2026-12-29 (Gemini) : **v1.6.5** « Correctifs Audit v1.6.4 (7 bugs + anti-double-booking intra-cycle) » (protocole `15` inchangé).
+  Correctifs :
+  1. **Anti-perte d'items (`GovernorTools.depositOrFallback`, `GovernorWorkshopQueue`)** : tous les remboursements/rollbacks/surplus (`cancelByRequest`, `finishOrAbortActive`, `executeCraftStep`, `pickupFromStorage`, `depositOnly`, `refundColonyOnStopping`, rollback `consumeItem`) essaient coffres centraux → inventaire Gouverneur → drop `ItemEntity` à l'Hôtel de Ville (hors `synchronized (q)`).
+  2. **Réservation complète (`GovernorWorkshopQueue`, `StarterWorkshopPolicy`)** : `reservedRawInputs()` inclut désormais les livraisons directes (`outputItem` + `desiredCount`), `pendingDirectMatchers()` + `countUnreservedCleanMatching()` évitent de promettre deux fois le dernier outil, et `StarterWorkshopPolicy.evaluate()` décrémente `storageSnap` au fil du cycle.
+  3. **Cohérence stricte `isCleanStack()` (`GovernorTools`, `GovernorQuestManager`)** : `storageSnapshot`, `countItem`/`countCleanItem`, `countMatching`/`countCleanMatching`, `countTownHallItem`/`countTownHallMatching`, `consumeItem` et `extractMatching` partagent exactement le même filtre (`!damaged && !enchanted && !colonygovernor:*`).
+  4. **Routes propres (`RoadBuilder`)** : la passe 2 assouplie autorise enfin la pose de `DIRT_PATH` sur les pelouses à ciel ouvert des coins de schémas (tuiles centrales uniquement, sans toucher aux feuillages/murs) ; les `OAK_SLAB` ne sont posés que sur les ponts validés par A* / `waterSpanAlongAxis()` (fini les dalles isolées en bord de lac) ; `connectAllNow()` sépare `laidRoutes` (`16`) et `attempts` (`48`).
+  5. **Lecture seule GUI & absence de verrous imbriqués (`StateResponsePacket`, `GovernorQuestManager`)** : `visibleQuests()` remplace `refresh()` dans `StateResponsePacket.fromColony()` (zéro XP/save/chat/craft à l'ouverture) ; `ensureRequisition()` et `refresh()` exécutent notifications, XP, saves et `tryScheduleHutCraft()` hors `synchronized (map)`.
+  6. **File pleine & reprises orphelines (`GovernorRequestResolver`, `GovernorWorkshopQueue`)** : `isQueueFull()` empêche l'assignation quand les `16` slots sont occupés ; `resolveRequest()` garde la garde `hasTaskForRequest()` ; `resumeOrphanedGovernorRequests()` relâche les requêtes si `AUTO` est coupé ou raid actif et journalise les erreurs.
+  7. **Robustesse `governorCitizenHandlers()` (`GovernorTools`)** : exige `cd.getJob() instanceof JobGovernor` même dans la boucle HdV et remplace les drapeaux `boolean` figés par des caches `ConcurrentHashMap<Class<?>, Optional<Method>>`.

@@ -1,6 +1,7 @@
 package com.mirage.colonygovernor.core;
 
 import com.minecolonies.api.colony.IColony;
+import com.mirage.colonygovernor.GovernorManager;
 import com.mirage.colonygovernor.GovernorSavedData;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -11,7 +12,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,9 +19,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Quetes / Requisitions dynamiques du Gouverneur (v0.9.2) :
- * - Ne demande jamais un bloc de hutte verrouille par une recherche Universitaire.
- * - Validees automatiquement via l'Entrepot/Hotel de Ville ou en 1 clic "Livrer" (+15 XP Gouverneur).
+ * Quetes / Requisitions dynamiques du Gouverneur (v1.6.5) :
+ * - visibleQuests() purement en lecture seule pour StateResponsePacket (zero XP/save/chat/craft a l'ouverture du GUI).
+ * - Aucun verrou imbrique : toutes les notifications, saves et planifications de craft sont executees hors synchronized(map).
+ * - Utilise GovernorTools.countCleanItem() pour ne jamais valider une quete d'outil avec un item abime/enchante.
  */
 public final class GovernorQuestManager {
 
@@ -70,11 +71,53 @@ public final class GovernorQuestManager {
         }
     }
 
+    /**
+     * Lecture seule pour la synchronisation reseau GUI : masque instantanement toute quete deja
+     * satisfaite (y compris depuis l'inventaire du Gouverneur) sans effet de bord (pas d'XP, save ou chat).
+     */
+    public static List<RequisitionQuest> visibleQuests(IColony colony) {
+        List<RequisitionQuest> snapshot = activeQuests(colony);
+        if (snapshot.isEmpty() || colony == null) {
+            return snapshot;
+        }
+        boolean underRaid = RaidCrisisManager.isUnderRaid(colony);
+        boolean hasActiveResearch = UniversityResearchAdvisor.hasActiveResearch(colony);
+        int maxBuilderLvl = ColonyFacade.highestBuilderLevel(colony);
+
+        List<RequisitionQuest> visible = new ArrayList<>(snapshot.size());
+        for (RequisitionQuest q : snapshot) {
+            Item item = ForgeRegistries.ITEMS.getValue(q.itemId());
+            if (item == null) continue;
+            if (q.dedupKey().startsWith("raid_supply:") && !underRaid) continue;
+            if (q.dedupKey().startsWith("research:") && hasActiveResearch) continue;
+            if (q.dedupKey().startsWith("farm_field:")) {
+                try {
+                    long farmPos = Long.parseLong(q.dedupKey().substring("farm_field:".length()));
+                    if (FarmerFieldMonitor.isFarmFieldQuestSatisfied(colony, farmPos)) continue;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (q.dedupKey().startsWith("hut:") && item instanceof BlockItem bi
+                    && !BlueprintArchitect.isUnlockedByResearch(colony, bi.getBlock())) {
+                continue;
+            }
+            if (q.dedupKey().startsWith("hut:") && !"hut:builder".equals(q.dedupKey()) && maxBuilderLvl <= 0) {
+                continue;
+            }
+            if (GovernorTools.countCleanItem(colony, item) >= q.amount()) {
+                continue;
+            }
+            visible.add(q);
+        }
+        return visible;
+    }
+
     public static void ensureRequisition(IColony colony, String dedupKey, Item item, int amount, Component reason) {
         if (colony == null || item == null || amount <= 0) {
             return;
         }
-        if (item instanceof BlockItem bi && !BlueprintArchitect.isUnlockedByResearch(colony, bi.getBlock())) {
+        if (dedupKey.startsWith("hut:") && item instanceof BlockItem bi
+                && !BlueprintArchitect.isUnlockedByResearch(colony, bi.getBlock())) {
             return;
         }
         if (dedupKey.startsWith("hut:") && !"hut:builder".equals(dedupKey)
@@ -85,79 +128,131 @@ public final class GovernorQuestManager {
         if (itemId == null) {
             return;
         }
-        if (GovernorTools.countItem(colony, item) >= amount) {
+        if (GovernorTools.countCleanItem(colony, item) >= amount) {
             return;
+        }
+        if (dedupKey.startsWith("hut:") && GovernorManager.getLevel(colony) == AutonomyLevel.AUTO) {
+            if (StarterWorkshopPolicy.tryScheduleHutCraft(colony, item)) {
+                return;
+            }
         }
 
         String colKey = ColonyFacade.keyOf(colony);
         Map<String, RequisitionQuest> map = QUESTS_BY_COLONY.computeIfAbsent(colKey, k -> new LinkedHashMap<>());
+        Component itemName = item.getDescription();
+        boolean added = false;
         synchronized (map) {
-            if (map.containsKey(dedupKey) || map.size() >= MAX_QUESTS) {
-                return;
+            if (!map.containsKey(dedupKey) && map.size() < MAX_QUESTS) {
+                RequisitionQuest q = new RequisitionQuest(
+                        NEXT_ID.getAndIncrement(),
+                        dedupKey,
+                        itemId,
+                        amount,
+                        itemName,
+                        reason,
+                        ColonyFacade.gameTime(colony)
+                );
+                map.put(dedupKey, q);
+                added = true;
             }
-            Component itemName = item.getDescription();
-            RequisitionQuest q = new RequisitionQuest(
-                    NEXT_ID.getAndIncrement(),
-                    dedupKey,
-                    itemId,
-                    amount,
-                    itemName,
-                    reason,
-                    ColonyFacade.gameTime(colony)
-            );
-            map.put(dedupKey, q);
+        }
+        if (added) {
             NotificationInbox.push(colony, "quest:" + dedupKey, Component.translatable(
                     "com.colonygovernor.msg.quest_new", colony.getName(), amount, itemName, reason
             ));
+            GovernorSavedData.saveColonyQuests(colony);
         }
-        GovernorSavedData.saveColonyQuests(colony);
     }
 
     public static void refresh(IColony colony, GovernorTools.ToolSet tools) {
         String colKey = ColonyFacade.keyOf(colony);
         Map<String, RequisitionQuest> map = QUESTS_BY_COLONY.get(colKey);
+        boolean underRaid = RaidCrisisManager.isUnderRaid(colony);
+        boolean hasActiveResearch = UniversityResearchAdvisor.hasActiveResearch(colony);
+        boolean isAuto = GovernorManager.getLevel(colony) == AutonomyLevel.AUTO;
+        int maxBuilderLvl = ColonyFacade.highestBuilderLevel(colony);
+
         if (map != null) {
-            boolean changed = false;
+            List<RequisitionQuest> snapshot;
             synchronized (map) {
-                Iterator<Map.Entry<String, RequisitionQuest>> it = map.entrySet().iterator();
-                while (it.hasNext()) {
-                    RequisitionQuest q = it.next().getValue();
-                    Item item = ForgeRegistries.ITEMS.getValue(q.itemId());
-                    if (item == null) {
-                        it.remove();
-                        changed = true;
-                        continue;
-                    }
-                    // Retire toute ancienne quete de bloc de hutte verrouille par l'Universite
-                    if (q.dedupKey().startsWith("hut:") && item instanceof BlockItem bi
-                            && !BlueprintArchitect.isUnlockedByResearch(colony, bi.getBlock())) {
-                        it.remove();
-                        changed = true;
-                        continue;
-                    }
-                    // Retire toute quete de bloc de hutte autre que le Batisseur tant qu'aucun Batisseur L1 n'est construit
-                    if (q.dedupKey().startsWith("hut:") && !"hut:builder".equals(q.dedupKey())
-                            && ColonyFacade.highestBuilderLevel(colony) <= 0) {
-                        it.remove();
-                        changed = true;
-                        continue;
-                    }
-                    if (GovernorTools.countItem(colony, item) >= q.amount()) {
-                        it.remove();
-                        changed = true;
-                        ColonyFacade.rewardGovernorXp(colony, 15.0);
-                        NotificationInbox.push(colony, "quest_done:" + q.id(), Component.translatable(
-                                "com.colonygovernor.msg.quest_done", colony.getName(), q.amount(), q.itemName()
-                        ));
+                snapshot = List.copyOf(map.values());
+            }
+
+            List<RequisitionQuest> toRemoveObsolete = new ArrayList<>();
+            List<RequisitionQuest> toComplete = new ArrayList<>();
+            List<RequisitionQuest> toTakeOverCraft = new ArrayList<>();
+
+            for (RequisitionQuest q : snapshot) {
+                Item item = ForgeRegistries.ITEMS.getValue(q.itemId());
+                if (item == null) {
+                    toRemoveObsolete.add(q);
+                    continue;
+                }
+                if (q.dedupKey().startsWith("raid_supply:") && !underRaid) {
+                    toRemoveObsolete.add(q);
+                    continue;
+                }
+                if (q.dedupKey().startsWith("research:") && hasActiveResearch) {
+                    toRemoveObsolete.add(q);
+                    continue;
+                }
+                if (q.dedupKey().startsWith("farm_field:")) {
+                    try {
+                        long farmPos = Long.parseLong(q.dedupKey().substring("farm_field:".length()));
+                        if (FarmerFieldMonitor.isFarmFieldQuestSatisfied(colony, farmPos)) {
+                            toRemoveObsolete.add(q);
+                            continue;
+                        }
+                    } catch (NumberFormatException ignored) {
                     }
                 }
+                if (q.dedupKey().startsWith("hut:") && item instanceof BlockItem bi
+                        && !BlueprintArchitect.isUnlockedByResearch(colony, bi.getBlock())) {
+                    toRemoveObsolete.add(q);
+                    continue;
+                }
+                if (q.dedupKey().startsWith("hut:") && !"hut:builder".equals(q.dedupKey()) && maxBuilderLvl <= 0) {
+                    toRemoveObsolete.add(q);
+                    continue;
+                }
+                if (GovernorTools.countCleanItem(colony, item) >= q.amount()) {
+                    toComplete.add(q);
+                    continue;
+                }
+                if (q.dedupKey().startsWith("hut:") && isAuto && tools.hasCraftingTable()) {
+                    if (StarterWorkshopPolicy.tryScheduleHutCraft(colony, item)) {
+                        toTakeOverCraft.add(q);
+                    }
+                }
+            }
+
+            boolean changed = false;
+            List<RequisitionQuest> actuallyCompleted = new ArrayList<>();
+            synchronized (map) {
+                for (RequisitionQuest q : toRemoveObsolete) {
+                    if (map.remove(q.dedupKey(), q)) changed = true;
+                }
+                for (RequisitionQuest q : toTakeOverCraft) {
+                    if (map.remove(q.dedupKey(), q)) changed = true;
+                }
+                for (RequisitionQuest q : toComplete) {
+                    if (map.remove(q.dedupKey(), q)) {
+                        changed = true;
+                        actuallyCompleted.add(q);
+                    }
+                }
+            }
+            for (RequisitionQuest q : actuallyCompleted) {
+                ColonyFacade.rewardGovernorXp(colony, 15.0);
+                NotificationInbox.push(colony, "quest_done:" + q.id(), Component.translatable(
+                        "com.colonygovernor.msg.quest_done", colony.getName(), q.amount(), q.itemName()
+                ));
             }
             if (changed) {
                 GovernorSavedData.saveColonyQuests(colony);
             }
         }
 
-        // Genere des requisitions pour les outils/objets bloques sans artisan bati
         for (ProductionChainAnalyzer.ChainRecommendation rec : ProductionChainAnalyzer.analyze(colony, tools)) {
             if (rec.resolvedItem() != null) {
                 var artisanSpec = BlueprintArchitect.specForKey(rec.missingArtisanKey());
@@ -230,12 +325,15 @@ public final class GovernorQuestManager {
         for (ItemStack st : taken) {
             ItemStack leftover = GovernorTools.depositItem(colony, st);
             if (!leftover.isEmpty()) {
+                leftover = GovernorTools.insertIntoGovernorInventory(colony, leftover);
+            }
+            if (!leftover.isEmpty()) {
                 inv.add(leftover);
             }
         }
 
         synchronized (map) {
-            map.remove(target.dedupKey());
+            map.remove(target.dedupKey(), target);
         }
         GovernorSavedData.saveColonyQuests(colony);
         ColonyFacade.rewardGovernorXp(colony, 15.0);

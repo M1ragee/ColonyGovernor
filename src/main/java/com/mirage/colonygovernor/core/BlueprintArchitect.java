@@ -4,6 +4,7 @@ import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.StructurePackMeta;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.IMinecoloniesAPI;
+import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.workerbuildings.ITownHall;
@@ -40,18 +41,17 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Moteur Architecte reel (v0.9.2) :
- * - Scanne directement les vrais Blueprints du Structure Pack de la colonie par bloc de hutte primaire
- *   (fonctionne pour tous les styles, noms personnalises et sous-dossiers).
- * - Auto-verifie que le chemin .blueprint est rechargeable par Structurize avant toute pose.
- * - Verifie l'arbre de recherche de l'Universite (IResearchManager.getResearchEffectIdFrom + IGlobalResearchTree).
- * - Configure le TileEntity ET l'IBuilding (ISchematicProvider : pack, blueprintPath, corners, calculateCorners)
- *   puis lance le WorkOrder ; rembourse et annule proprement en cas d'echec (zero bloc fantome).
- * - Nettoie automatiquement les anciennes huttes L0 fantomes sans blueprintPath et rend leur bloc au stock.
+ * Moteur Architecte reel (v1.5.1) :
+ * - Marge mur-a-mur reelle configurable (7 blocs par defaut, 12 blocs autour des Fermes, 8 blocs autour de l'HdV).
+ * - Scan respectant les 3 couronnes (Couronne 1 Entrepot/Coeur Civique 12..28b -> Couronne 2 Urbaine -> Couronne 3 Peripherie)
+ *   pour eviter que les fermes/mines n'accaparent le centre-ville ou ne repoussent l'Entrepot loin de l'HdV.
+ * - Tolerance de nivellement legere (5 blocs) pour l'Entrepot au centre-ville afin d'assurer une logistique fluide.
  */
 public final class BlueprintArchitect {
 
-    private static final int CLEARANCE_MARGIN = 4;
+    private static final int DEFAULT_CLEARANCE_MARGIN = 7;
+    private static final int FARM_CLEARANCE_MARGIN = 12;
+    private static final int TOWNHALL_CLEARANCE_MARGIN = 8;
 
     public record HutSpec(
             String canonicalKey,
@@ -86,8 +86,31 @@ public final class BlueprintArchitect {
     public record PlacementCandidate(BlockPos anchor, boolean requiresClaim, Tuple<BlockPos, BlockPos> corners) {
     }
 
+    public record ResolvedFieldBlueprint(
+            StructurePackMeta packMeta,
+            String blueprintPath,
+            String blueprintName,
+            int sizeX,
+            int sizeY,
+            int sizeZ,
+            BlockPos primaryOffset
+    ) {
+        public Tuple<BlockPos, BlockPos> cornersAt(BlockPos anchor) {
+            BlockPos c1 = anchor.subtract(primaryOffset);
+            BlockPos c2 = c1.offset(Math.max(0, sizeX - 1), Math.max(0, sizeY - 1), Math.max(0, sizeZ - 1));
+            return new Tuple<>(c1, c2);
+        }
+    }
+
     private static final Map<String, Optional<ResolvedBlueprint>> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Optional<ResolvedFieldBlueprint>> FIELD_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> AUTO_CLAIM_ENABLED = new ConcurrentHashMap<>();
+
+    public static int baseClearanceMargin() {
+        return GovernorConfig.SERVER_SPEC.isLoaded()
+                ? GovernorConfig.SERVER.buildingSpacingMargin.get()
+                : DEFAULT_CLEARANCE_MARGIN;
+    }
 
     public static boolean isAutoClaimEnabled(IColony colony) {
         boolean def = !GovernorConfig.SERVER_SPEC.isLoaded() || GovernorConfig.SERVER.autoClaimChunks.get();
@@ -114,12 +137,9 @@ public final class BlueprintArchitect {
 
     public static void clearCache() {
         CACHE.clear();
+        FIELD_CACHE.clear();
     }
 
-    /**
-     * Verifie dynamiquement via l'arbre de recherche MineColonies si un bloc de hutte est debloque.
-     * Aucun nom code en dur : fonctionne pour tous les batiments et datapacks de recherche.
-     */
     public static boolean isUnlockedByResearch(IColony colony, Block hutBlock) {
         if (colony == null || hutBlock == null) {
             return true;
@@ -144,10 +164,6 @@ public final class BlueprintArchitect {
         }
     }
 
-    /**
-     * Nettoie proprement les huttes fantomes L0 non construites dont le blueprintPath est vide/invalide
-     * (cas de la v0.9/v0.9.1) et rend le bloc de hutte dans le stock de la colonie.
-     */
     public static int cleanupGhostHuts(IColony colony) {
         if (colony == null || !(colony.getWorld() instanceof ServerLevel level)) {
             return 0;
@@ -212,144 +228,52 @@ public final class BlueprintArchitect {
             return null;
         }
         String k = rawKey.toLowerCase(Locale.ROOT);
-        if (k.contains("builder")) {
-            return new HutSpec("builder", "blockhutbuilder", List.of("builder1.blueprint"));
-        }
-        if (k.contains("forester") || k.contains("lumberjack")) {
-            return new HutSpec("lumberjack", "blockhutlumberjack", List.of("forester1.blueprint", "lumberjack1.blueprint"));
-        }
-        if (k.contains("miner")) {
-            return new HutSpec("miner", "blockhutminer", List.of("miner1.blueprint"));
-        }
-        if (k.contains("warehouse")) {
-            return new HutSpec("warehouse", "blockhutwarehouse", List.of("warehouse1.blueprint"));
-        }
-        if (k.contains("deliveryman") || k.contains("courier")) {
-            return new HutSpec("deliveryman", "blockhutdeliveryman", List.of("courier1.blueprint", "deliveryman1.blueprint"));
-        }
-        if (k.contains("cook") || k.contains("restaurant") || k.contains("dining")) {
-            return new HutSpec("cook", "blockhutcook", List.of("restaurant1.blueprint", "cook1.blueprint", "dininghall1.blueprint"));
-        }
-        if (k.contains("farmer") || k.contains("farm")) {
-            return new HutSpec("farmer", "blockhutfarmer", List.of("farm1.blueprint", "farmer1.blueprint"));
-        }
-        if (k.contains("guardtower") || k.contains("guard")) {
-            return new HutSpec("guardtower", "blockhutguardtower", List.of("guardtower1.blueprint"));
-        }
-        if (k.contains("hospital")) {
-            return new HutSpec("hospital", "blockhuthospital", List.of("hospital1.blueprint"));
-        }
-        if (k.contains("citizen") || k.contains("residence") || k.contains("house")) {
-            return new HutSpec("citizen", "blockhutcitizen", List.of("residence1.blueprint", "citizen1.blueprint", "house1.blueprint"));
-        }
-        if (k.contains("blacksmith")) {
-            return new HutSpec("blacksmith", "blockhutblacksmith", List.of("blacksmith1.blueprint"));
-        }
-        if (k.contains("sawmill")) {
-            return new HutSpec("sawmill", "blockhutsawmill", List.of("sawmill1.blueprint"));
-        }
-        if (k.contains("stonemason")) {
-            return new HutSpec("stonemason", "blockhutstonemason", List.of("stonemason1.blueprint"));
-        }
-        if (k.contains("smeltery")) {
-            return new HutSpec("smeltery", "blockhutsmeltery", List.of("smeltery1.blueprint"));
-        }
-        if (k.contains("baker")) {
-            return new HutSpec("baker", "blockhutbaker", List.of("baker1.blueprint"));
-        }
-        if (k.contains("fletcher")) {
-            return new HutSpec("fletcher", "blockhutfletcher", List.of("fletcher1.blueprint"));
-        }
-        if (k.contains("university")) {
-            return new HutSpec("university", "blockhutuniversity", List.of("university1.blueprint"));
-        }
-        if (k.contains("school")) {
-            return new HutSpec("school", "blockhutschool", List.of("school1.blueprint"));
-        }
-        if (k.contains("tavern")) {
-            return new HutSpec("tavern", "blockhuttavern", List.of("tavern1.blueprint"));
-        }
-        if (k.contains("mystical")) {
-            return new HutSpec("mysticalsite", "blockhutmysticalsite", List.of("mysticalsite1.blueprint"));
-        }
-        if (k.contains("fisher")) {
-            return new HutSpec("fisherman", "blockhutfisherman", List.of("fisherman1.blueprint", "fisher1.blueprint"));
-        }
-        if (k.contains("barracks")) {
-            return new HutSpec("barracks", "blockhutbarracks", List.of("barracks1.blueprint"));
-        }
-        if (k.contains("archery")) {
-            return new HutSpec("archery", "blockhutarchery", List.of("archery1.blueprint"));
-        }
-        if (k.contains("combat")) {
-            return new HutSpec("combatacademy", "blockhutcombatacademy", List.of("combatacademy1.blueprint"));
-        }
-        if (k.contains("library")) {
-            return new HutSpec("library", "blockhutlibrary", List.of("library1.blueprint"));
-        }
-        if (k.contains("graveyard")) {
-            return new HutSpec("graveyard", "blockhutgraveyard", List.of("graveyard1.blueprint"));
-        }
-        if (k.contains("composter")) {
-            return new HutSpec("composter", "blockhutcomposter", List.of("composter1.blueprint"));
-        }
-        if (k.contains("cowboy")) {
-            return new HutSpec("cowboy", "blockhutcowboy", List.of("cowboy1.blueprint"));
-        }
-        if (k.contains("shepherd")) {
-            return new HutSpec("shepherd", "blockhutshepherd", List.of("shepherd1.blueprint"));
-        }
-        if (k.contains("swine")) {
-            return new HutSpec("swineherder", "blockhutswineherder", List.of("swineherder1.blueprint"));
-        }
-        if (k.contains("chicken")) {
-            return new HutSpec("chickenherder", "blockhutchickenherder", List.of("chickenherder1.blueprint"));
-        }
-        if (k.contains("rabbit")) {
-            return new HutSpec("rabbithutch", "blockhutrabbithutch", List.of("rabbithutch1.blueprint"));
-        }
-        if (k.contains("beekeeper")) {
-            return new HutSpec("beekeeper", "blockhutbeekeeper", List.of("beekeeper1.blueprint"));
-        }
-        if (k.contains("plantation")) {
-            return new HutSpec("plantation", "blockhutplantation", List.of("plantation1.blueprint"));
-        }
-        if (k.contains("florist")) {
-            return new HutSpec("florist", "blockhutflorist", List.of("florist1.blueprint"));
-        }
-        if (k.contains("glassblower")) {
-            return new HutSpec("glassblower", "blockhutglassblower", List.of("glassblower1.blueprint"));
-        }
-        if (k.contains("crusher")) {
-            return new HutSpec("crusher", "blockhutcrusher", List.of("crusher1.blueprint"));
-        }
-        if (k.contains("stonesmeltery")) {
-            return new HutSpec("stonesmeltery", "blockhutstonesmeltery", List.of("stonesmeltery1.blueprint"));
-        }
-        if (k.contains("dyer")) {
-            return new HutSpec("dyer", "blockhutdyer", List.of("dyer1.blueprint"));
-        }
-        if (k.contains("mechanic")) {
-            return new HutSpec("mechanic", "blockhutmechanic", List.of("mechanic1.blueprint"));
-        }
-        if (k.contains("concrete")) {
-            return new HutSpec("concretemixer", "blockhutconcretemixer", List.of("concretemixer1.blueprint"));
-        }
-        if (k.contains("sifter")) {
-            return new HutSpec("sifter", "blockhutsifter", List.of("sifter1.blueprint"));
-        }
-        if (k.contains("enchanter")) {
-            return new HutSpec("enchanter", "blockhutenchanter", List.of("enchanter1.blueprint"));
-        }
-        if (k.contains("nethermine")) {
-            return new HutSpec("nethermine", "blockhutnetherminer", List.of("nethermine1.blueprint", "netherminer1.blueprint"));
-        }
-        if (k.contains("alchemist")) {
-            return new HutSpec("alchemist", "blockhutalchemist", List.of("alchemist1.blueprint"));
-        }
-        if (k.contains("quarry")) {
-            return new HutSpec("quarry", "blockhutquarry", List.of("quarry1.blueprint"));
-        }
+        if (k.contains("builder")) return new HutSpec("builder", "blockhutbuilder", List.of("builder1.blueprint"));
+        if (k.contains("forester") || k.contains("lumberjack")) return new HutSpec("lumberjack", "blockhutlumberjack", List.of("forester1.blueprint", "lumberjack1.blueprint"));
+        if (k.contains("miner")) return new HutSpec("miner", "blockhutminer", List.of("miner1.blueprint"));
+        if (k.contains("warehouse")) return new HutSpec("warehouse", "blockhutwarehouse", List.of("warehouse1.blueprint"));
+        if (k.contains("deliveryman") || k.contains("courier")) return new HutSpec("deliveryman", "blockhutdeliveryman", List.of("courier1.blueprint", "deliveryman1.blueprint"));
+        if (k.contains("cook") || k.contains("restaurant") || k.contains("dining")) return new HutSpec("cook", "blockhutcook", List.of("restaurant1.blueprint", "cook1.blueprint", "dininghall1.blueprint"));
+        if (k.contains("farmer") || k.contains("farm")) return new HutSpec("farmer", "blockhutfarmer", List.of("farm1.blueprint", "farmer1.blueprint"));
+        if (k.contains("guardtower") || k.contains("guard")) return new HutSpec("guardtower", "blockhutguardtower", List.of("guardtower1.blueprint"));
+        if (k.contains("hospital")) return new HutSpec("hospital", "blockhuthospital", List.of("hospital1.blueprint"));
+        if (k.contains("citizen") || k.contains("residence") || k.contains("house")) return new HutSpec("citizen", "blockhutcitizen", List.of("residence1.blueprint", "citizen1.blueprint", "house1.blueprint"));
+        if (k.contains("blacksmith")) return new HutSpec("blacksmith", "blockhutblacksmith", List.of("blacksmith1.blueprint"));
+        if (k.contains("sawmill")) return new HutSpec("sawmill", "blockhutsawmill", List.of("sawmill1.blueprint"));
+        if (k.contains("stonemason")) return new HutSpec("stonemason", "blockhutstonemason", List.of("stonemason1.blueprint"));
+        if (k.contains("smeltery")) return new HutSpec("smeltery", "blockhutsmeltery", List.of("smeltery1.blueprint"));
+        if (k.contains("baker")) return new HutSpec("baker", "blockhutbaker", List.of("baker1.blueprint"));
+        if (k.contains("fletcher")) return new HutSpec("fletcher", "blockhutfletcher", List.of("fletcher1.blueprint"));
+        if (k.contains("university")) return new HutSpec("university", "blockhutuniversity", List.of("university1.blueprint"));
+        if (k.contains("school")) return new HutSpec("school", "blockhutschool", List.of("school1.blueprint"));
+        if (k.contains("tavern")) return new HutSpec("tavern", "blockhuttavern", List.of("tavern1.blueprint"));
+        if (k.contains("mystical")) return new HutSpec("mysticalsite", "blockhutmysticalsite", List.of("mysticalsite1.blueprint"));
+        if (k.contains("fisher")) return new HutSpec("fisherman", "blockhutfisherman", List.of("fisherman1.blueprint", "fisher1.blueprint"));
+        if (k.contains("barracks")) return new HutSpec("barracks", "blockhutbarracks", List.of("barracks1.blueprint"));
+        if (k.contains("archery")) return new HutSpec("archery", "blockhutarchery", List.of("archery1.blueprint"));
+        if (k.contains("combat")) return new HutSpec("combatacademy", "blockhutcombatacademy", List.of("combatacademy1.blueprint"));
+        if (k.contains("library")) return new HutSpec("library", "blockhutlibrary", List.of("library1.blueprint"));
+        if (k.contains("graveyard")) return new HutSpec("graveyard", "blockhutgraveyard", List.of("graveyard1.blueprint"));
+        if (k.contains("composter")) return new HutSpec("composter", "blockhutcomposter", List.of("composter1.blueprint"));
+        if (k.contains("cowboy")) return new HutSpec("cowboy", "blockhutcowboy", List.of("cowboy1.blueprint"));
+        if (k.contains("shepherd")) return new HutSpec("shepherd", "blockhutshepherd", List.of("shepherd1.blueprint"));
+        if (k.contains("swine")) return new HutSpec("swineherder", "blockhutswineherder", List.of("swineherder1.blueprint"));
+        if (k.contains("chicken")) return new HutSpec("chickenherder", "blockhutchickenherder", List.of("chickenherder1.blueprint"));
+        if (k.contains("rabbit")) return new HutSpec("rabbithutch", "blockhutrabbithutch", List.of("rabbithutch1.blueprint"));
+        if (k.contains("beekeeper")) return new HutSpec("beekeeper", "blockhutbeekeeper", List.of("beekeeper1.blueprint"));
+        if (k.contains("plantation")) return new HutSpec("plantation", "blockhutplantation", List.of("plantation1.blueprint"));
+        if (k.contains("florist")) return new HutSpec("florist", "blockhutflorist", List.of("florist1.blueprint"));
+        if (k.contains("glassblower")) return new HutSpec("glassblower", "blockhutglassblower", List.of("glassblower1.blueprint"));
+        if (k.contains("crusher")) return new HutSpec("crusher", "blockhutcrusher", List.of("crusher1.blueprint"));
+        if (k.contains("stonesmeltery")) return new HutSpec("stonesmeltery", "blockhutstonesmeltery", List.of("stonesmeltery1.blueprint"));
+        if (k.contains("dyer")) return new HutSpec("dyer", "blockhutdyer", List.of("dyer1.blueprint"));
+        if (k.contains("mechanic")) return new HutSpec("mechanic", "blockhutmechanic", List.of("mechanic1.blueprint"));
+        if (k.contains("concrete")) return new HutSpec("concretemixer", "blockhutconcretemixer", List.of("concretemixer1.blueprint"));
+        if (k.contains("sifter")) return new HutSpec("sifter", "blockhutsifter", List.of("sifter1.blueprint"));
+        if (k.contains("enchanter")) return new HutSpec("enchanter", "blockhutenchanter", List.of("enchanter1.blueprint"));
+        if (k.contains("nethermine")) return new HutSpec("nethermine", "blockhutnetherminer", List.of("nethermine1.blueprint", "netherminer1.blueprint"));
+        if (k.contains("alchemist")) return new HutSpec("alchemist", "blockhutalchemist", List.of("alchemist1.blueprint"));
+        if (k.contains("quarry")) return new HutSpec("quarry", "blockhutquarry", List.of("quarry1.blueprint"));
         return null;
     }
 
@@ -380,7 +304,6 @@ public final class BlueprintArchitect {
         return "";
     }
 
-    /** Resout et auto-verifie un vrai Blueprint .blueprint dans le Structure Pack actif de la colonie. */
     public static Optional<ResolvedBlueprint> resolveBlueprint(IColony colony, String buildingKey) {
         HutSpec spec = specForKey(buildingKey);
         if (spec == null) {
@@ -399,6 +322,144 @@ public final class BlueprintArchitect {
         return CACHE.computeIfAbsent(cacheKey, k -> lookupVerifiedBlueprint(packName, spec, hutBlock));
     }
 
+    /**
+     * Recherche un schema de champ (contenant BlockScarecrow) dans le Structure Pack actif.
+     * Privilegie les variantes compactes (<= 17x17) avant d'elargir jusqu'a 23x23.
+     */
+    public static Optional<ResolvedFieldBlueprint> resolveFieldBlueprint(IColony colony) {
+        if (colony == null) {
+            return Optional.empty();
+        }
+        String packName = activePackName(colony);
+        if (packName.isBlank()) {
+            return Optional.empty();
+        }
+        return FIELD_CACHE.computeIfAbsent(packName, BlueprintArchitect::lookupVerifiedFieldBlueprint);
+    }
+
+    private static Optional<ResolvedFieldBlueprint> lookupVerifiedFieldBlueprint(String packName) {
+        StructurePackMeta packMeta = StructurePacks.getStructurePack(packName);
+        Block scarecrow = ModBlocks.blockScarecrow;
+        if (packMeta == null || scarecrow == null) {
+            return Optional.empty();
+        }
+        try {
+            // 1. Champ compact ayant l'Epouvantail comme bloc primaire
+            Blueprint compact = StructurePacks.findBlueprint(packMeta.getName(), bp -> isMatchingFieldBlueprint(bp, scarecrow, 17));
+            if (compact != null) {
+                String path = extractVerifiedPath(packMeta, compact, null);
+                if (path != null) {
+                    return Optional.of(buildResolvedField(packMeta, path, compact));
+                }
+            }
+            // 2. Champ plus grand (jusqu'a 23x23)
+            Blueprint larger = StructurePacks.findBlueprint(packMeta.getName(), bp -> isMatchingFieldBlueprint(bp, scarecrow, 23));
+            if (larger != null) {
+                String path = extractVerifiedPath(packMeta, larger, null);
+                if (path != null) {
+                    return Optional.of(buildResolvedField(packMeta, path, larger));
+                }
+            }
+            // 3. Repli par noms usuels de champs dans les Structure Packs MineColonies
+            List<String> names = List.of(
+                    "field.blueprint", "field1.blueprint", "farmfield.blueprint", "farmfield1.blueprint",
+                    "smallfield.blueprint", "wheatfield.blueprint", "scarecrow.blueprint"
+            );
+            for (String candidate : names) {
+                Path foundPath = StructurePacks.findBlueprint(packMeta.getName(), candidate);
+                if (foundPath != null) {
+                    Blueprint bp = StructurePacks.getBlueprint(packMeta.getName(), foundPath);
+                    if (bp != null && bp.getSizeX() <= 23 && bp.getSizeZ() <= 23
+                            && blueprintContainsBlock(bp, scarecrow)) {
+                        String path = extractVerifiedPath(packMeta, bp, foundPath);
+                        if (path != null) {
+                            return Optional.of(buildResolvedField(packMeta, path, bp));
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            ColonyGovernorMod.LOGGER.warn("[Colony Governor] Field blueprint lookup failed for pack '{}'", packName, e);
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isMatchingFieldBlueprint(Blueprint bp, Block scarecrow, int maxFootprint) {
+        if (bp == null || bp.getSizeX() > maxFootprint || bp.getSizeZ() > maxFootprint) {
+            return false;
+        }
+        String fn = bp.getFileName();
+        if (fn != null) {
+            String lower = fn.toLowerCase(Locale.ROOT);
+            if (lower.contains("plantation") || lower.contains("farmer") || lower.contains("farm1")
+                    || lower.contains("farm2") || lower.contains("farm3") || lower.contains("farm4") || lower.contains("farm5")) {
+                // Evite de confondre la cabane de Fermier ou un champ de Plantation avec un champ de Ferme
+                if (!lower.contains("field")) {
+                    return false;
+                }
+            }
+        }
+        BlockPos primary = bp.getPrimaryBlockOffset();
+        if (primary != null) {
+            try {
+                if (bp.getBlockState(primary).is(scarecrow)) {
+                    return true;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static boolean blueprintContainsBlock(Blueprint bp, Block target) {
+        BlockPos primary = bp.getPrimaryBlockOffset();
+        if (primary != null) {
+            try {
+                if (bp.getBlockState(primary).is(target)) {
+                    return true;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        int sx = bp.getSizeX();
+        int sy = bp.getSizeY();
+        int sz = bp.getSizeZ();
+        for (int x = 0; x < sx; x++) {
+            for (int z = 0; z < sz; z++) {
+                for (int y = 0; y < sy; y++) {
+                    try {
+                        if (bp.getBlockState(new BlockPos(x, y, z)).is(target)) {
+                            return true;
+                        }
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static ResolvedFieldBlueprint buildResolvedField(StructurePackMeta packMeta, String verifiedPath, Blueprint bp) {
+        int sx = Math.max(5, bp.getSizeX());
+        int sy = Math.max(3, bp.getSizeY());
+        int sz = Math.max(5, bp.getSizeZ());
+        BlockPos offset = bp.getPrimaryBlockOffset() != null
+                ? bp.getPrimaryBlockOffset()
+                : new BlockPos(sx / 2, 1, sz / 2);
+        String display = (bp.getName() != null && !bp.getName().isBlank()) ? bp.getName() : "Field";
+        return new ResolvedFieldBlueprint(packMeta, verifiedPath, display, sx, sy, sz, offset);
+    }
+
+    /** Utilitaire public de verification de collision d'une emprise XZ contre tous les batiments existants. */
+    public static boolean isBoxClearOfBuildings(IColony colony, BlockPos c1, BlockPos c2, int margin) {
+        return isFootprintClearOfBuildings(colony, c1, c2, margin, false);
+    }
+
+    /** Utilitaire public verifiant que les 4 coins et le centre sont dans la colonie. */
+    public static boolean isBoxInsideColony(IColony colony, ServerLevel level, BlockPos anchor, BlockPos c1, BlockPos c2) {
+        return isFootprintInsideColony(colony, level, anchor, c1, c2);
+    }
+
     private static Optional<ResolvedBlueprint> lookupVerifiedBlueprint(String packName, HutSpec spec, Block hutBlock) {
         StructurePackMeta packMeta = StructurePacks.getStructurePack(packName);
         if (packMeta == null) {
@@ -407,7 +468,6 @@ public final class BlueprintArchitect {
         Component realBlockName = hutBlock.getName();
 
         try {
-            // 1. Recherche dynamique par bloc primaire dans le pack (marche quel que soit le nom du fichier ou sous-dossier)
             Blueprint foundBp = StructurePacks.findBlueprint(packMeta.getName(), bp -> isMatchingLevel1Blueprint(bp, hutBlock));
             if (foundBp != null) {
                 String verifiedPath = extractVerifiedPath(packMeta, foundBp, null);
@@ -416,7 +476,6 @@ public final class BlueprintArchitect {
                 }
             }
 
-            // 2. Repli par nom de fichier candidat dans le pack
             for (String candidate : spec.blueprintCandidates()) {
                 Path foundPath = StructurePacks.findBlueprint(packMeta.getName(), candidate);
                 if (foundPath != null) {
@@ -548,9 +607,9 @@ public final class BlueprintArchitect {
     }
 
     /**
-     * Passe 1 : cherche un terrain plat, libre et strictement dans le territoire deja claim.
-     * Passe 2 (si autoClaimChunks actif et Passe 1 echoue) : cherche un emplacement juste en bordure
-     * sans empieter sur une autre colonie, et marque requiresClaim = true.
+     * Passe 1 : cherche dans la couronne preferee du quartier (avec marge mur-a-mur).
+     * Passe 1b : repli dans le territoire claim (couronne plus serree / marge 5b pour le Coeur Civique).
+     * Passe 2 : si Auto-Claim actif, etend proprement en bordure sans empieter sur une autre colonie.
      */
     public static PlacementCandidate findPlacementCandidate(IColony colony, ServerLevel level, ResolvedBlueprint resolved, GovernorTools.ToolSet tools) {
         ITownHall th = colony.getServerBuildingManager().getTownHall();
@@ -564,18 +623,47 @@ public final class BlueprintArchitect {
             officer = players.iterator().next();
         }
 
+        String key = resolved.spec().canonicalKey();
         int maxR = tools.maxPlacementRadius();
         int step = tools.placementStep();
+        int prefMinR = ColonyDistricts.preferredScanMinRadius(key);
+        int margin = baseClearanceMargin();
+        boolean isWarehouse = "warehouse".equals(key);
 
-        PlacementCandidate inside = scanForSpot(colony, level, center, resolved, officer, 16, maxR, step, false);
+        // Pour l'Entrepot : tente d'abord le Coeur Civique (12..34) avec tolerance de pente 5 blocs
+        if (isWarehouse) {
+            PlacementCandidate centralWh = scanForSpot(colony, level, center, resolved, officer, 12, Math.min(36, maxR), Math.min(step, 3), false, margin, 5);
+            if (centralWh != null) {
+                return centralWh;
+            }
+            if (margin > 5) {
+                centralWh = scanForSpot(colony, level, center, resolved, officer, 12, Math.min(36, maxR), Math.min(step, 3), false, 5, 5);
+                if (centralWh != null) {
+                    return centralWh;
+                }
+            }
+        }
+
+        // Passe 1 : couronne preferee du quartier dans le territoire deja claim
+        int startR = Math.min(prefMinR, Math.max(12, maxR - 8));
+        PlacementCandidate inside = scanForSpot(colony, level, center, resolved, officer, startR, maxR, step, false, margin, isWarehouse ? 5 : 3);
         if (inside != null) {
             return inside;
         }
 
+        // Passe 1b : si la couronne preferee etait pleine/hors frontiere, repli vers l'interieur dans le territoire claim
+        if (startR > 16) {
+            PlacementCandidate fallbackInside = scanForSpot(colony, level, center, resolved, officer, 16, startR, step, false, margin, 3);
+            if (fallbackInside != null) {
+                return fallbackInside;
+            }
+        }
+
+        // Passe 2 : auto-claim propre en bordure de colonie
         if (isAutoClaimEnabled(colony)) {
             int maxChunks = GovernorConfig.SERVER_SPEC.isLoaded() ? GovernorConfig.SERVER.maxAutoClaimDistanceChunks.get() : 8;
             int expandR = Math.max(maxR, maxChunks * 16);
-            return scanForSpot(colony, level, center, resolved, officer, 16, expandR, Math.max(step, 4), true);
+            return scanForSpot(colony, level, center, resolved, officer, Math.max(16, prefMinR), expandR, Math.max(step, 4), true, margin, isWarehouse ? 5 : 3);
         }
         return null;
     }
@@ -589,16 +677,17 @@ public final class BlueprintArchitect {
             int minR,
             int maxR,
             int step,
-            boolean allowClaim
+            boolean allowClaim,
+            int baseMargin,
+            int maxSlope
     ) {
         String key = resolved.spec().canonicalKey();
-        PlacementCandidate strict = scanScored(colony, level, center, resolved, officer, minR, maxR, step, allowClaim, key, true);
+        PlacementCandidate strict = scanScored(colony, level, center, resolved, officer, minR, maxR, step, allowClaim, key, true, baseMargin, maxSlope);
         if (strict != null) {
             return strict;
         }
-        // Repli souple uniquement pour le Bucheron si le biome a peu d'arbres (jamais pour le Pecheur sans eau)
         if ("lumberjack".equals(key)) {
-            return scanScored(colony, level, center, resolved, officer, minR, maxR, step, allowClaim, key, false);
+            return scanScored(colony, level, center, resolved, officer, minR, maxR, step, allowClaim, key, false, baseMargin, maxSlope);
         }
         return null;
     }
@@ -614,11 +703,15 @@ public final class BlueprintArchitect {
             int step,
             boolean allowClaim,
             String canonicalKey,
-            boolean strictEnv
+            boolean strictEnv,
+            int baseMargin,
+            int maxSlope
     ) {
         PlacementCandidate best = null;
         double bestScore = -Double.MAX_VALUE;
         int validFound = 0;
+        int sampleLimit = "warehouse".equals(canonicalKey) ? 48 : 36;
+        boolean newIsFarmLike = "farmer".equals(canonicalKey) || "plantation".equals(canonicalKey);
 
         for (int r = minR; r <= maxR; r += step) {
             for (int dx = -r; dx <= r; dx += step) {
@@ -648,10 +741,10 @@ public final class BlueprintArchitect {
                             continue;
                         }
                     }
-                    if (!isFootprintClearOfBuildings(colony, c1, c2, CLEARANCE_MARGIN)) {
+                    if (!isFootprintClearOfBuildings(colony, c1, c2, baseMargin, newIsFarmLike)) {
                         continue;
                     }
-                    if (!isFootprintFlatAndSolid(level, anchor, c1, c2)) {
+                    if (!isFootprintFlatAndSolid(level, anchor, c1, c2, maxSlope)) {
                         continue;
                     }
                     if (!allowClaim && officer != null
@@ -662,13 +755,13 @@ public final class BlueprintArchitect {
                         continue;
                     }
 
-                    double score = ColonyDistricts.scoreCandidate(colony, level, anchor, canonicalKey, !alreadyInside);
+                    double score = ColonyDistricts.scoreCandidate(colony, level, anchor, corners, canonicalKey, !alreadyInside);
                     if (score > bestScore) {
                         bestScore = score;
                         best = new PlacementCandidate(anchor, !alreadyInside, corners);
                     }
                     validFound++;
-                    if (validFound >= 24) {
+                    if (validFound >= sampleLimit) {
                         return best;
                     }
                 }
@@ -722,11 +815,12 @@ public final class BlueprintArchitect {
                 && colony.isCoordInColony(level, new BlockPos(maxX, y, maxZ));
     }
 
-    private static boolean isFootprintClearOfBuildings(IColony colony, BlockPos c1, BlockPos c2, int margin) {
-        int aMinX = Math.min(c1.getX(), c2.getX()) - margin;
-        int aMaxX = Math.max(c1.getX(), c2.getX()) + margin;
-        int aMinZ = Math.min(c1.getZ(), c2.getZ()) - margin;
-        int aMaxZ = Math.max(c1.getZ(), c2.getZ()) + margin;
+    /** Verification stricte mur-a-mur contre tous les batiments existants (L0 inclus, HdV et Fermes elargis). */
+    private static boolean isFootprintClearOfBuildings(IColony colony, BlockPos c1, BlockPos c2, int baseMargin, boolean newIsFarmLike) {
+        int rawMinX = Math.min(c1.getX(), c2.getX());
+        int rawMaxX = Math.max(c1.getX(), c2.getX());
+        int rawMinZ = Math.min(c1.getZ(), c2.getZ());
+        int rawMaxZ = Math.max(c1.getZ(), c2.getZ());
 
         for (IBuilding b : colony.getServerBuildingManager().getBuildings().values()) {
             if (b == null) {
@@ -755,8 +849,17 @@ public final class BlueprintArchitect {
                 bMaxZ = bp.getZ() + half;
             }
 
-            boolean overlapX = aMinX <= bMaxX && aMaxX >= bMinX;
-            boolean overlapZ = aMinZ <= bMaxZ && aMaxZ >= bMinZ;
+            String otherSch = b.getSchematicName() != null ? b.getSchematicName().toLowerCase(Locale.ROOT) : "";
+            boolean otherFarmLike = otherSch.contains("farm") || otherSch.contains("plantation");
+            int requiredMargin = baseMargin;
+            if (newIsFarmLike || otherFarmLike) {
+                requiredMargin = Math.max(requiredMargin, FARM_CLEARANCE_MARGIN);
+            } else if (b instanceof ITownHall) {
+                requiredMargin = Math.max(requiredMargin, TOWNHALL_CLEARANCE_MARGIN);
+            }
+
+            boolean overlapX = (rawMinX - requiredMargin) <= bMaxX && (rawMaxX + requiredMargin) >= bMinX;
+            boolean overlapZ = (rawMinZ - requiredMargin) <= bMaxZ && (rawMaxZ + requiredMargin) >= bMinZ;
             if (overlapX && overlapZ) {
                 return false;
             }
@@ -764,7 +867,7 @@ public final class BlueprintArchitect {
         return true;
     }
 
-    private static boolean isFootprintFlatAndSolid(ServerLevel level, BlockPos anchor, BlockPos c1, BlockPos c2) {
+    private static boolean isFootprintFlatAndSolid(ServerLevel level, BlockPos anchor, BlockPos c1, BlockPos c2, int maxSlope) {
         if (!level.isLoaded(anchor)) {
             return false;
         }
@@ -799,7 +902,7 @@ public final class BlueprintArchitect {
                 }
                 minY = Math.min(minY, hy);
                 maxY = Math.max(maxY, hy);
-                if (maxY - minY > 3) {
+                if (maxY - minY > maxSlope) {
                     return false;
                 }
             }
@@ -807,10 +910,6 @@ public final class BlueprintArchitect {
         return true;
     }
 
-    /**
-     * Pose la hutte en mode survie avec un blueprintPath verifie, lie le TileEntity ET l'IBuilding
-     * (ISchematicProvider), puis lance immediatement le WorkOrder. En cas d'echec, annule et rembourse.
-     */
     public static int placeBlueprintHut(IColony colony, ResolvedBlueprint resolved, BlockPos pos) {
         Tuple<BlockPos, BlockPos> corners = resolved != null ? resolved.cornersAt(pos) : new Tuple<>(pos, pos);
         return placeBlueprintHut(colony, resolved, new PlacementCandidate(pos, false, corners));
@@ -876,7 +975,6 @@ public final class BlueprintArchitect {
 
                 building = colony.getServerBuildingManager().addNewBuilding(te, level);
                 if (building != null) {
-                    // Liaison complete sur ISchematicProvider (indispensable pour WorkOrderBuilding.create)
                     building.setStructurePack(resolved.packMeta().getName());
                     building.setBlueprintPath(resolved.blueprintPath());
                     building.setIsMirrored(false);
@@ -886,13 +984,6 @@ public final class BlueprintArchitect {
 
                     int woRes = ColonyFacade.requestBuildingUpgrade(colony, pos);
                     if (woRes > 0) {
-                        if (RoadBuilder.isAutoPathsEnabled(colony)) {
-                            try {
-                                RoadBuilder.connectBuilding(colony, level, pos);
-                            } catch (RuntimeException e) {
-                                ColonyGovernorMod.LOGGER.warn("[Colony Governor] Road build failed to {}", pos, e);
-                            }
-                        }
                         return 1;
                     }
                 }
@@ -901,7 +992,6 @@ public final class BlueprintArchitect {
             ColonyGovernorMod.LOGGER.error("[Colony Governor] Blueprint placement failed for {} at {}", resolved.blueprintPath(), pos, e);
         }
 
-        // Rollback propre : zero bloc fantome ni perte de bloc de hutte
         if (building != null) {
             colony.getServerBuildingManager().removeBuilding(building, collectSubscribers(colony));
         }

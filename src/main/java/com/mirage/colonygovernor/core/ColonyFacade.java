@@ -23,11 +23,14 @@ import com.minecolonies.api.colony.workorders.IWorkManager;
 import com.minecolonies.api.colony.workorders.IWorkOrder;
 import com.minecolonies.api.colony.workorders.WorkOrderType;
 import com.minecolonies.core.colony.buildings.modules.settings.BoolSetting;
+import com.minecolonies.core.colony.buildings.modules.WorkerBuildingModule;
 import com.minecolonies.core.colony.buildings.workerbuildings.BuildingBuilder;
 import com.minecolonies.core.colony.buildings.workerbuildings.BuildingTownHall;
 import com.minecolonies.core.colony.workorders.WorkOrderBuilding;
 import com.mirage.colonygovernor.ColonyGovernorMod;
+import com.mirage.colonygovernor.GovernorConfig;
 import com.mirage.colonygovernor.GovernorManager;
+import com.mirage.colonygovernor.ModGovernorJobs;
 import com.mirage.colonygovernor.plan.ColonyPlan;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -859,15 +862,25 @@ public final class ColonyFacade {
         return out;
     }
 
-    /** Nomme un citoyen precis au poste de Gouverneur dans l'Hotel de Ville (libere son ancien poste si besoin). */
-    public static boolean hireSpecificGovernor(IColony colony, int citizenId) {
+    /** Nomme un citoyen precis au poste de Gouverneur et retourne un message clair pour l'interface. */
+    public static Component appointGovernor(IColony colony, int citizenId) {
         if (colony == null || colony.getCitizenManager() == null) {
-            return false;
+            return Component.translatable("com.colonygovernor.gui.feedback.governor_appoint_failed");
         }
         ITownHall th = colony.getServerBuildingManager().getTownHall();
         if (th == null) {
-            return false;
+            return Component.translatable("com.colonygovernor.gui.feedback.no_townhall");
         }
+        WorkerBuildingModule govModule = th.getModule(ModGovernorJobs.GOVERNOR_WORK_MODULE);
+        if (govModule == null) {
+            return Component.translatable("com.colonygovernor.gui.feedback.governor_appoint_failed");
+        }
+        govModule.setHiringMode(HiringMode.MANUAL);
+        if (govModule.getModuleMax() <= 0) {
+            int req = GovernorConfig.SERVER_SPEC.isLoaded() ? GovernorConfig.SERVER.minTownHallLevel.get() : 1;
+            return Component.translatable("com.colonygovernor.gui.feedback.townhall_too_low", req);
+        }
+
         ICitizenData target = null;
         for (ICitizenData c : colony.getCitizenManager().getCitizens()) {
             if (c != null && c.getId() == citizenId && !c.isChild()) {
@@ -876,31 +889,18 @@ public final class ColonyFacade {
             }
         }
         if (target == null) {
-            return false;
+            return Component.translatable("com.colonygovernor.gui.feedback.governor_appoint_failed");
         }
 
-        IAssignsJob govModule = null;
-        for (IBuildingModule mod : th.getModules()) {
-            if (mod instanceof IAssignsJob jobMod) {
-                govModule = jobMod;
-                break;
-            }
-        }
-        if (govModule == null) {
-            return false;
-        }
-
-        // Deja Gouverneur ?
+        String name = target.getName() != null ? target.getName() : ("#" + citizenId);
         if (govModule.getAssignedCitizen().contains(target)) {
-            return true;
+            return Component.translatable("com.colonygovernor.gui.feedback.governor_appointed_named", name);
         }
 
-        // Libere l'ancien Gouverneur
         for (ICitizenData oldGov : new ArrayList<>(govModule.getAssignedCitizen())) {
             govModule.removeCitizen(oldGov);
         }
 
-        // Libere l'ancien poste du citoyen choisi
         IBuilding oldWork = target.getWorkBuilding();
         if (oldWork != null && !oldWork.equals(th)) {
             for (IBuildingModule mod : oldWork.getModules()) {
@@ -915,8 +915,22 @@ public final class ColonyFacade {
         if (assigned) {
             th.markDirty();
             target.markDirty(0);
+            return Component.translatable("com.colonygovernor.gui.feedback.governor_appointed_named", name);
         }
-        return assigned;
+        return Component.translatable("com.colonygovernor.gui.feedback.governor_appoint_failed");
+    }
+
+    /** Compatibilite directe booleenne. */
+    public static boolean hireSpecificGovernor(IColony colony, int citizenId) {
+        ITownHall th = colony != null ? colony.getServerBuildingManager().getTownHall() : null;
+        if (th == null) return false;
+        appointGovernor(colony, citizenId);
+        WorkerBuildingModule govModule = th.getModule(ModGovernorJobs.GOVERNOR_WORK_MODULE);
+        if (govModule == null) return false;
+        for (ICitizenData c : govModule.getAssignedCitizen()) {
+            if (c != null && c.getId() == citizenId) return true;
+        }
+        return false;
     }
 
     /** Compte le nombre d'enfants presents dans la colonie (declencheur de l'Ecole). */

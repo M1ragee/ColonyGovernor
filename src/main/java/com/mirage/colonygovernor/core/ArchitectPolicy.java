@@ -74,6 +74,9 @@ public final class ArchitectPolicy implements GovernorPolicy {
 
     @Override
     public List<GovernorAction> evaluate(IColony colony, ColonyState state) {
+        if (RaidCrisisManager.isUnderRaid(colony)) {
+            return List.of();
+        }
         List<GovernorAction> actions = new ArrayList<>();
         ColonyPlanEvaluator.PlanProgress progress = ColonyPlanEvaluator.evaluate(colony);
         int maxBuilderLevel = ColonyFacade.highestBuilderLevel(colony);
@@ -145,6 +148,14 @@ public final class ArchitectPolicy implements GovernorPolicy {
                             c -> ColonyFacade.requestBuildingUpgrade(c, cPos)
                     ));
                 }
+            }
+        }
+
+        // 2b. Politique d'upgrades intelligente (v1.4) : densifier Maisons (N1->N3), Production, Defense, Universite
+        if (maxBuilderLevel >= 2 && ColonyFacade.workOrders(colony).size() < 2) {
+            GovernorAction smartUpgrade = evaluateSmartUpgrade(colony, maxBuilderLevel);
+            if (smartUpgrade != null) {
+                actions.add(smartUpgrade);
             }
         }
 
@@ -267,7 +278,11 @@ public final class ArchitectPolicy implements GovernorPolicy {
         boolean needBeds = complaints.housingComplaints() > 0
                 || (housing.totalBeds() == 0)
                 || (housing.totalBeds() > 0 && housing.usedBeds() >= housing.totalBeds() - 1);
-        if (needBeds && !hasUnbuiltBuildingKey(colony, "citizen", "residence", "house")) {
+        boolean canDensifyExistingHouse = maxBuilderLevel >= 2
+                && ColonyFacade.countBuiltByKey(colony, "citizen", "residence", "house") >= 1
+                && (findUpgradeableHouse(colony, maxBuilderLevel) != null
+                || hasActiveWorkOrderOnKey(colony, "citizen", "residence", "house"));
+        if (needBeds && !canDensifyExistingHouse && !hasUnbuiltBuildingKey(colony, "citizen", "residence", "house")) {
             firstLockedBuildingName = addOrNoteLocked(colony, byKey, "citizen",
                     Component.translatable("com.colonygovernor.trigger.housing"), 82 + pPop, firstLockedBuildingName);
         }
@@ -361,18 +376,27 @@ public final class ArchitectPolicy implements GovernorPolicy {
         }
 
         // =========================================================================
-        // D. LOGISTIQUE : Entrepot, Couriers, 2e Batisseur
+        // D. LOGISTIQUE : Entrepot puis 1er Courier juste apres le socle, puis extension
         // =========================================================================
-        boolean noCourier = "com.colonygovernor.gui.diag.no_courier".equals(courierDiag.statusKey())
+        boolean hasWarehouseBuilt = ColonyFacade.countBuiltByKey(colony, "warehouse") > 0;
+        boolean hasWarehouseUnbuilt = hasUnbuiltBuildingKey(colony, "warehouse");
+        if (!hasWarehouseBuilt && !hasWarehouseUnbuilt) {
+            firstLockedBuildingName = addOrNoteLocked(colony, byKey, "warehouse",
+                    Component.translatable("com.colonygovernor.trigger.post_starter_warehouse"),
+                    90 + pLog, firstLockedBuildingName);
+        }
+
+        boolean needFirstCourier = (hasWarehouseBuilt || hasWarehouseUnbuilt)
                 && courierDiag.builtCouriers() == 0;
         boolean overloadedWithRoom = courierDiag.isOverloaded()
                 && courierDiag.staffedCouriers() >= courierDiag.builtCouriers()
                 && courierDiag.builtCouriers() < warehouseCourierCap;
-        if ((noCourier || overloadedWithRoom) && !hasUnbuiltBuildingKey(colony, "deliveryman", "courier")) {
-            Component trigger = Component.translatable(noCourier
+        if ((needFirstCourier || overloadedWithRoom) && !hasUnbuiltBuildingKey(colony, "deliveryman", "courier")) {
+            Component trigger = Component.translatable(needFirstCourier
                     ? "com.colonygovernor.trigger.no_courier"
                     : "com.colonygovernor.trigger.courier_overload");
-            firstLockedBuildingName = addOrNoteLocked(colony, byKey, "deliveryman", trigger, 86 + pLog, firstLockedBuildingName);
+            int prio = needFirstCourier ? (88 + pLog) : (86 + pLog);
+            firstLockedBuildingName = addOrNoteLocked(colony, byKey, "deliveryman", trigger, prio, firstLockedBuildingName);
         }
 
         ColonyDiagnostics.BuilderReport builderDiag = ColonyDiagnostics.inspectBuilders(colony);
@@ -522,5 +546,153 @@ public final class ArchitectPolicy implements GovernorPolicy {
             }
         }
         return best;
+    }
+
+    private static GovernorAction evaluateSmartUpgrade(IColony colony, int maxBuilderLevel) {
+        ColonyDiagnostics.HappinessComplaints complaints = ColonyDiagnostics.inspectComplaints(colony);
+        ColonyDiagnostics.VitalsReport vitals = ColonyDiagnostics.inspectVitals(colony);
+        ColonyFacade.HousingSummary housing = ColonyFacade.housingStats(colony);
+        int pPop = GovernorDoctrine.priorityBonus(colony, Pillar.POPULATION);
+        int pRes = GovernorDoctrine.priorityBonus(colony, Pillar.RESOURCES);
+        int pDef = GovernorDoctrine.priorityBonus(colony, Pillar.DEFENSE);
+        int pSci = GovernorDoctrine.priorityBonus(colony, Pillar.RESEARCH);
+
+        // 1. Densification des Maisons (N1 -> N2 -> N3) des que les lits saturent
+        boolean needBeds = complaints.housingComplaints() > 0
+                || (housing.totalBeds() > 0 && housing.usedBeds() >= housing.totalBeds() - 1);
+        if (needBeds && !hasActiveWorkOrderOnKey(colony, "citizen", "residence", "house")) {
+            IBuilding house = findUpgradeableHouse(colony, maxBuilderLevel);
+            if (house != null) {
+                return buildSmartUpgradeAction(
+                        house,
+                        Component.translatable("com.colonygovernor.upgrade.reason.housing"),
+                        85 + pPop
+                );
+            }
+        }
+
+        // 2. Nourriture tendue : monter Ferme ou Restaurant (N1 -> N3)
+        boolean foodTight = complaints.foodComplaints() > 0
+                || (vitals.citizens() >= 6 && vitals.foodStock() < vitals.citizens() * 5);
+        if (foodTight) {
+            IBuilding foodB = findLowestUpgradeableByKey(colony, Math.min(3, maxBuilderLevel), "farm", "farmer", "cook", "restaurant");
+            if (foodB != null) {
+                return buildSmartUpgradeAction(
+                        foodB,
+                        Component.translatable("com.colonygovernor.upgrade.reason.food"),
+                        80 + pRes
+                );
+            }
+        }
+
+        // 3. Defense : monter une Tour de Garde ou Caserne si manque de gardes ou Capitaine
+        int targetGuards = vitals.citizens() >= 5
+                ? Math.max(1, (int) Math.ceil(vitals.citizens() * 0.25 * GovernorDoctrine.guardMultiplier(colony)))
+                : 0;
+        if ((vitals.guardCount() < targetGuards || GovernorDoctrine.getPreset(colony) == Preset.CAPTAIN)
+                && vitals.citizens() >= 8) {
+            IBuilding defB = findLowestUpgradeableByKey(colony, Math.min(3, maxBuilderLevel), "guardtower", "barracks");
+            if (defB != null) {
+                return buildSmartUpgradeAction(
+                        defB,
+                        Component.translatable("com.colonygovernor.upgrade.reason.defense"),
+                        76 + pDef
+                );
+            }
+        }
+
+        // 4. Universite : debloquer plus de recherches paralleles et de paliers
+        if (vitals.citizens() >= 10 || GovernorDoctrine.getPreset(colony) == Preset.SCHOLAR) {
+            IBuilding uni = findLowestUpgradeableByKey(colony, Math.min(4, maxBuilderLevel), "university");
+            if (uni != null) {
+                return buildSmartUpgradeAction(
+                        uni,
+                        Component.translatable("com.colonygovernor.upgrade.reason.university"),
+                        74 + pSci
+                );
+            }
+        }
+
+        // 5. Production de base (Bucheron, Mine) : monte N2 a 8+ citoyens, N3 a 16+ citoyens
+        int prodCap = vitals.citizens() >= 16 ? Math.min(3, maxBuilderLevel)
+                : (vitals.citizens() >= 8 ? Math.min(2, maxBuilderLevel) : 1);
+        if (prodCap >= 2) {
+            IBuilding prodB = findLowestUpgradeableByKey(colony, prodCap, "lumberjack", "forester", "miner");
+            if (prodB != null) {
+                return buildSmartUpgradeAction(
+                        prodB,
+                        Component.translatable("com.colonygovernor.upgrade.reason.production"),
+                        72 + pRes
+                );
+            }
+        }
+        return null;
+    }
+
+    private static GovernorAction buildSmartUpgradeAction(IBuilding target, Component reason, int priority) {
+        BlockPos pos = target.getPosition();
+        int curLvl = target.getBuildingLevel();
+        int nextLvl = curLvl + 1;
+        Component name = ColonyFacade.buildingDisplayName(target);
+        return new GovernorAction(
+                POLICY_LOGISTICS,
+                "smart_upgrade:" + pos.asLong() + ":" + nextLvl,
+                Component.translatable("com.colonygovernor.policy.smart_upgrade_summary", name, curLvl, nextLvl, reason),
+                Component.translatable("com.colonygovernor.policy.smart_upgrade_title", name, curLvl, nextLvl),
+                Component.translatable("com.colonygovernor.policy.smart_upgrade_target", pos.getX(), pos.getY(), pos.getZ()),
+                Component.translatable("com.colonygovernor.policy.smart_upgrade_why", reason),
+                priority,
+                c -> ColonyFacade.requestBuildingUpgrade(c, pos)
+        );
+    }
+
+    private static IBuilding findUpgradeableHouse(IColony colony, int maxBuilderLevel) {
+        return findLowestUpgradeableByKey(colony, Math.min(3, maxBuilderLevel), "citizen", "residence", "house");
+    }
+
+    private static IBuilding findLowestUpgradeableByKey(IColony colony, int maxTargetLevel, String... keyParts) {
+        if (maxTargetLevel < 2) {
+            return null;
+        }
+        IBuilding best = null;
+        for (IBuilding b : colony.getServerBuildingManager().getBuildings().values()) {
+            if (!ColonyFacade.isBuiltAndActive(b)) continue;
+            int lvl = b.getBuildingLevel();
+            if (lvl >= maxTargetLevel || lvl >= 5 || ColonyFacade.hasWorkOrderFor(colony, b.getPosition())) {
+                continue;
+            }
+            if (!matchesAnyKey(b, keyParts)) continue;
+            if (best == null || lvl < best.getBuildingLevel()) {
+                best = b;
+            }
+        }
+        return best;
+    }
+
+    private static boolean hasActiveWorkOrderOnKey(IColony colony, String... keyParts) {
+        for (IBuilding b : colony.getServerBuildingManager().getBuildings().values()) {
+            if (b == null || !ColonyFacade.hasWorkOrderFor(colony, b.getPosition())) continue;
+            if (matchesAnyKey(b, keyParts)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesAnyKey(IBuilding b, String... keyParts) {
+        String cls = b.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+        String disp = b.getBuildingDisplayName() != null ? b.getBuildingDisplayName().toLowerCase(Locale.ROOT) : "";
+        String sch = b.getSchematicName() != null ? b.getSchematicName().toLowerCase(Locale.ROOT) : "";
+        if (cls.contains("tavern") || sch.contains("tavern")) {
+            return false;
+        }
+        for (String kp : keyParts) {
+            if (kp == null || kp.isBlank()) continue;
+            String k = kp.toLowerCase(Locale.ROOT);
+            if (cls.contains(k) || disp.contains(k) || sch.contains(k)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

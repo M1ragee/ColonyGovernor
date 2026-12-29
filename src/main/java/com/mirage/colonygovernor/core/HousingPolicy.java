@@ -9,8 +9,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Politique de logement (mode ADVISE en v0.7) :
- * Propose de rapprocher un citoyen de son lieu de travail lorsqu'une maison plus proche a de la place.
+ * Politique de logement de proximite (v1.4) :
+ * Rapproche les travailleurs de leur lieu de travail lorsqu'une maison plus proche a un lit libre.
+ * - En mode CONSEIL : cree une proposition claire avec le gain de distance.
+ * - En mode AUTO : reloge automatiquement (si le gain est significatif et hors raid), sans toucher aux emplois.
  */
 public class HousingPolicy implements GovernorPolicy {
 
@@ -20,14 +22,12 @@ public class HousingPolicy implements GovernorPolicy {
     }
 
     @Override
-    public boolean adviseOnly() {
-        return true;
-    }
-
-    @Override
     public List<GovernorAction> evaluate(IColony colony, ColonyState state) {
+        if (RaidCrisisManager.isUnderRaid(colony)) {
+            return List.of();
+        }
         GovernorProfile profile = GovernorProfile.fromColony(colony);
-        double minGain = profile.smartHousingMatching() ? 8.0 : 20.0;
+        double minGain = profile.smartHousingMatching() ? 16.0 : 24.0;
 
         List<RehomeSuggestion> suggestions = ColonyFacade.rehomeSuggestions(colony, minGain, 3);
         if (suggestions.isEmpty()) {
@@ -64,7 +64,7 @@ public class HousingPolicy implements GovernorPolicy {
                     title,
                     target,
                     reason,
-                    52,
+                    56,
                     targetColony -> ColonyFacade.applyRehome(targetColony, s.citizenId(), s.targetHomePos())
             ));
         }

@@ -4,10 +4,18 @@ import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.workerbuildings.ITownHall;
 import com.minecolonies.api.colony.buildings.workerbuildings.IWareHouse;
+import com.minecolonies.api.tileentities.AbstractTileEntityColonyBuilding;
 import com.mirage.colonygovernor.GovernorSavedData;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Tuple;
+import org.joml.Vector3f;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -20,31 +28,30 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Urbanisme par 8 quartiers & analyse environnementale reelle (v1.1) :
- * - Oriente automatiquement les secteurs autour de l'Hotel de Ville selon le terrain (foret -> Extraction,
- *   plaines -> Agricole, centre -> Civique/Logistique, etc.) et persiste l'angle de base.
- * - Evalue chaque emplacement candidat selon la proximite de son quartier et les ressources reelles :
- *   * Bucheron : exige des arbres (BlockTags.LOGS) a proximite.
- *   * Pecheur : exige un vrai plan d'eau contigu (>= 36 blocs d'eau) a proximite.
- *   * Ferme : sol fertile plat a ciel ouvert.
- *   * Mine : sous-sol rocheux solide hors eau.
- *   * Tour de Garde : cible le barycentre des batiments non proteges (!isGuardBuildingNear()).
- *   * Couriers / Artisans : fort bonus de proximite a l'Entrepot.
+ * Urbanisme par 8 quartiers en 3 couronnes & analyse environnementale reelle (v1.5.1) :
+ * - Couronne 1 — Coeur Civique & Logistique (12..28 blocs de l'HdV) :
+ *   Entrepot (priorite absolue au centre), Couriers, Restaurant, Batisseur, Hopital.
+ * - Couronne 2 — Couronne Urbaine (24..54 blocs) :
+ *   Artisans (proches de l'Entrepot), Maisons/Taverne, Savoir (Ecole, Bibliotheque, Universite).
+ * - Couronne 3 — Peripherie & Ressources (38..82 blocs) :
+ *   Agricole (Fermes + champs, Elevages, Pecheur), Extraction (Bucheron, Mine), Militaire (Caserne, Archerie).
+ * - Courbe de distance "en cloche" + penalite mur-a-mur universelle (evite tout collage de batiments).
  */
 public final class ColonyDistricts {
 
     public enum District {
         CIVIC_LOGISTICS(0, 12, 28, -1),
-        RESIDENTIAL(1, 20, 46, 0),
-        ARTISAN(2, 20, 48, 1),
-        KNOWLEDGE(3, 26, 58, 2),
-        AGRICULTURAL(4, 30, 68, 3),
-        EXTRACTION(5, 30, 72, 4),
-        DEFENSE_LOCAL(6, 18, 70, -1),
-        MILITARY(7, 34, 78, 5);
+        RESIDENTIAL(1, 24, 48, 0),
+        ARTISAN(2, 24, 46, 1),
+        KNOWLEDGE(3, 28, 54, 2),
+        AGRICULTURAL(4, 38, 76, 3),
+        EXTRACTION(5, 38, 78, 4),
+        DEFENSE_LOCAL(6, 18, 74, -1),
+        MILITARY(7, 42, 82, 5);
 
         private final int id;
         private final int idealMinR;
@@ -77,11 +84,186 @@ public final class ColonyDistricts {
 
     private static final Map<String, Integer> BASE_SECTOR_ANGLE = new ConcurrentHashMap<>();
 
+    private static final class PreviewSession {
+        final ResourceLocation dimension;
+        final int colonyId;
+        int remainingTicks;
+
+        PreviewSession(ResourceLocation dimension, int colonyId, int remainingTicks) {
+            this.dimension = dimension;
+            this.colonyId = colonyId;
+            this.remainingTicks = remainingTicks;
+        }
+    }
+
+    private static final Map<UUID, PreviewSession> ACTIVE_PREVIEWS = new ConcurrentHashMap<>();
+
     private ColonyDistricts() {
     }
 
     public static void resetAll() {
         BASE_SECTOR_ANGLE.clear();
+        ACTIVE_PREVIEWS.clear();
+    }
+
+    /** Rayon minimum de scan initial pour preserver la couronne centrale a l'Entrepot & au Coeur Civique. */
+    public static int preferredScanMinRadius(String canonicalKey) {
+        District d = districtFor(canonicalKey);
+        return switch (d) {
+            case CIVIC_LOGISTICS -> 12;
+            case DEFENSE_LOCAL -> 16;
+            case RESIDENTIAL, ARTISAN, KNOWLEDGE -> 24;
+            case AGRICULTURAL, EXTRACTION, MILITARY -> 36;
+        };
+    }
+
+    /** Pivote manuellement l'orientation des 8 quartiers (en degres) et sauvegarde le choix. */
+    public static int rotateBaseAngle(IColony colony, int deltaDeg) {
+        if (colony == null) return 0;
+        int current = getBaseAngle(colony);
+        if (current < 0) {
+            if (colony.getWorld() instanceof ServerLevel level) {
+                ITownHall th = colony.getServerBuildingManager().getTownHall();
+                current = th != null ? ensureBaseAngle(colony, level) : 0;
+            } else {
+                current = 0;
+            }
+        }
+        int next = ((current + deltaDeg) % 360 + 360) % 360;
+        BASE_SECTOR_ANGLE.put(ColonyFacade.keyOf(colony), next);
+        GovernorSavedData.saveColonySettings(colony);
+        return next;
+    }
+
+    public static void startPreview(IColony colony, ServerPlayer player) {
+        if (colony == null || player == null || !(colony.getWorld() instanceof ServerLevel level)) {
+            return;
+        }
+        ITownHall th = colony.getServerBuildingManager().getTownHall();
+        if (th == null) {
+            return;
+        }
+        int baseAngle = ensureBaseAngle(colony, level);
+        ACTIVE_PREVIEWS.put(player.getUUID(), new PreviewSession(level.dimension().location(), colony.getID(), 300));
+        spawnPreviewParticles(level, th.getPosition(), baseAngle, player);
+        sendDistrictLegend(player, th.getPosition(), baseAngle);
+    }
+
+    public static void tickPreviews(MinecraftServer server) {
+        if (server == null || ACTIVE_PREVIEWS.isEmpty()) {
+            return;
+        }
+        long tick = server.getTickCount();
+        var it = ACTIVE_PREVIEWS.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            PreviewSession session = entry.getValue();
+            session.remainingTicks--;
+            if (session.remainingTicks <= 0) {
+                it.remove();
+                continue;
+            }
+            if (tick % 10 != 0) {
+                continue;
+            }
+            ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+            if (player == null || !player.level().dimension().location().equals(session.dimension)) {
+                it.remove();
+                continue;
+            }
+            IColony colony = ColonyFacade.colonyById(session.dimension, session.colonyId);
+            if (colony == null || !(colony.getWorld() instanceof ServerLevel level)) {
+                it.remove();
+                continue;
+            }
+            ITownHall th = colony.getServerBuildingManager().getTownHall();
+            if (th == null) {
+                it.remove();
+                continue;
+            }
+            int baseAngle = ensureBaseAngle(colony, level);
+            spawnPreviewParticles(level, th.getPosition(), baseAngle, player);
+        }
+    }
+
+    private static void spawnPreviewParticles(ServerLevel level, BlockPos center, int baseAngle, ServerPlayer player) {
+        DustParticleOptions goldDust = new DustParticleOptions(new Vector3f(1.0f, 0.84f, 0.15f), 1.6f);
+        for (int deg = 0; deg < 360; deg += 15) {
+            spawnSurfaceDust(level, player, center, deg, 26, goldDust);
+        }
+
+        District[] sectors = {
+                District.RESIDENTIAL, District.ARTISAN, District.KNOWLEDGE,
+                District.AGRICULTURAL, District.EXTRACTION, District.MILITARY
+        };
+        for (District d : sectors) {
+            DustParticleOptions dust = new DustParticleOptions(colorForDistrict(d), 1.8f);
+            int centerDeg = (baseAngle + d.sectorSlot() * 60) % 360;
+            int borderDeg = (centerDeg - 30 + 360) % 360;
+            for (int r = 28; r <= 72; r += 9) {
+                spawnSurfaceDust(level, player, center, centerDeg, r, dust);
+            }
+            for (int r = 28; r <= 64; r += 12) {
+                spawnSurfaceDust(level, player, center, borderDeg, r, goldDust);
+            }
+            int midR = (d.idealMinR() + d.idealMaxR()) / 2;
+            for (int off = -20; off <= 20; off += 10) {
+                spawnSurfaceDust(level, player, center, (centerDeg + off + 360) % 360, midR, dust);
+            }
+        }
+    }
+
+    private static void spawnSurfaceDust(ServerLevel level, ServerPlayer player, BlockPos center,
+                                         int angleDeg, int radius, DustParticleOptions dust) {
+        double rad = Math.toRadians(angleDeg);
+        int x = center.getX() + (int) Math.round(Math.cos(rad) * radius);
+        int z = center.getZ() + (int) Math.round(Math.sin(rad) * radius);
+        BlockPos probe = new BlockPos(x, center.getY(), z);
+        if (!level.isLoaded(probe)) {
+            return;
+        }
+        int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+        level.sendParticles(player, dust, true, x + 0.5, y + 1.4, z + 0.5, 1, 0.0, 0.25, 0.0, 0.0);
+    }
+
+    private static void sendDistrictLegend(ServerPlayer player, BlockPos center, int baseAngle) {
+        player.sendSystemMessage(Component.translatable("com.colonygovernor.msg.districts_header", baseAngle));
+        District[] sectors = {
+                District.RESIDENTIAL, District.ARTISAN, District.KNOWLEDGE,
+                District.AGRICULTURAL, District.EXTRACTION, District.MILITARY
+        };
+        for (District d : sectors) {
+            int centerDeg = (baseAngle + d.sectorSlot() * 60) % 360;
+            double rad = Math.toRadians(centerDeg);
+            int midR = (d.idealMinR() + d.idealMaxR()) / 2;
+            int tx = center.getX() + (int) Math.round(Math.cos(rad) * midR);
+            int tz = center.getZ() + (int) Math.round(Math.sin(rad) * midR);
+            player.sendSystemMessage(Component.translatable(
+                    "com.colonygovernor.msg.district_entry",
+                    Component.translatable("com.colonygovernor.district." + d.name().toLowerCase(Locale.ROOT)),
+                    cardinalFromAngle(centerDeg),
+                    tx,
+                    tz
+            ));
+        }
+    }
+
+    private static Vector3f colorForDistrict(District d) {
+        return switch (d) {
+            case RESIDENTIAL -> new Vector3f(0.25f, 0.90f, 0.35f);
+            case ARTISAN -> new Vector3f(0.95f, 0.55f, 0.15f);
+            case KNOWLEDGE -> new Vector3f(0.20f, 0.82f, 0.95f);
+            case AGRICULTURAL -> new Vector3f(0.92f, 0.92f, 0.20f);
+            case EXTRACTION -> new Vector3f(0.72f, 0.35f, 0.92f);
+            case MILITARY -> new Vector3f(0.95f, 0.22f, 0.22f);
+            default -> new Vector3f(1.0f, 0.84f, 0.15f);
+        };
+    }
+
+    private static String cardinalFromAngle(int deg) {
+        String[] dirs = {"E", "SE", "S", "SW", "W", "NW", "N", "NE"};
+        int idx = ((deg + 22) % 360) / 45;
+        return dirs[Math.max(0, Math.min(7, idx))];
     }
 
     public static int getBaseAngle(IColony colony) {
@@ -94,15 +276,16 @@ public final class ColonyDistricts {
         }
     }
 
-    /** Classe tout batiment MineColonies dans l'un des 8 quartiers. */
+    /** Classe tout batiment MineColonies dans l'un des 8 quartiers (Hopital promu au Coeur Civique en v1.5.1). */
     public static District districtFor(String rawKey) {
         String k = rawKey != null ? rawKey.toLowerCase(Locale.ROOT) : "";
         if (k.contains("warehouse") || k.contains("deliveryman") || k.contains("courier")
-                || k.contains("cook") || k.contains("restaurant") || k.contains("townhall")) {
+                || k.contains("cook") || k.contains("restaurant") || k.contains("hospital")
+                || k.contains("builder") || k.contains("townhall")) {
             return District.CIVIC_LOGISTICS;
         }
         if (k.contains("citizen") || k.contains("residence") || k.contains("house")
-                || k.contains("hospital") || k.contains("baker") || k.contains("mystical") || k.contains("tavern")) {
+                || k.contains("baker") || k.contains("mystical") || k.contains("tavern")) {
             return District.RESIDENTIAL;
         }
         if (k.contains("university") || k.contains("school") || k.contains("library")) {
@@ -124,13 +307,9 @@ public final class ColonyDistricts {
         if (k.contains("barracks") || k.contains("archery") || k.contains("combat") || k.contains("graveyard")) {
             return District.MILITARY;
         }
-        if (k.contains("builder")) {
-            return District.CIVIC_LOGISTICS;
-        }
         return District.ARTISAN;
     }
 
-    /** Calcule ou recupere l'angle de base (0..359) oriente sur la foret/plaines reelles autour de l'Hotel de Ville. */
     public static int ensureBaseAngle(IColony colony, ServerLevel level) {
         String key = ColonyFacade.keyOf(colony);
         Integer existing = BASE_SECTOR_ANGLE.get(key);
@@ -146,26 +325,20 @@ public final class ColonyDistricts {
         int bestWoodCount = -1;
         for (int sector = 0; sector < 6; sector++) {
             double rad = Math.toRadians(sector * 60.0 + 30.0);
-            int sx = center.getX() + (int) Math.round(Math.cos(rad) * 38.0);
-            int sz = center.getZ() + (int) Math.round(Math.sin(rad) * 38.0);
+            int sx = center.getX() + (int) Math.round(Math.cos(rad) * 44.0);
+            int sz = center.getZ() + (int) Math.round(Math.sin(rad) * 44.0);
             int trees = countLogsInRadius(level, new BlockPos(sx, center.getY(), sz), 16, 4);
             if (trees > bestWoodCount) {
                 bestWoodCount = trees;
                 bestWoodSector = sector;
             }
         }
-        // EXTRACTION est le slot 4 -> aligne slot 4 sur bestWoodSector
         int baseDeg = ((bestWoodSector - District.EXTRACTION.sectorSlot()) * 60 % 360 + 360) % 360;
         BASE_SECTOR_ANGLE.put(key, baseDeg);
         GovernorSavedData.saveColonySettings(colony);
         return baseDeg;
     }
 
-    /**
-     * Verifie les prerequis environnementaux stricts avant d'accepter un emplacement :
-     * - Pecheur : exige un vrai plan d'eau contigu (>= 36 blocs d'eau) a <= 12 blocs.
-     * - Bucheron : exige au moins minLogs buches naturelles dans un rayon de 24 blocs.
-     */
     public static boolean meetsEnvironmentRequirement(ServerLevel level, BlockPos anchor, String canonicalKey, boolean strictTrees) {
         if (level == null || anchor == null || canonicalKey == null) {
             return true;
@@ -181,14 +354,13 @@ public final class ColonyDistricts {
         return true;
     }
 
-    /** Verifie si la colonie possede au moins un plan d'eau suffisant dans son rayon pour un Pecheur. */
     public static boolean colonyHasFishingWater(IColony colony, ServerLevel level) {
         ITownHall th = colony.getServerBuildingManager().getTownHall();
         if (th == null || level == null) {
             return false;
         }
         BlockPos c = th.getPosition();
-        for (int r = 18; r <= 60; r += 10) {
+        for (int r = 20; r <= 68; r += 10) {
             for (int a = 0; a < 360; a += 30) {
                 double rad = Math.toRadians(a);
                 int x = c.getX() + (int) Math.round(Math.cos(rad) * r);
@@ -202,32 +374,54 @@ public final class ColonyDistricts {
         return false;
     }
 
-    /**
-     * Calcule un score de qualite urbanistique et environnementale (plus haut = meilleur emplacement).
-     */
     public static double scoreCandidate(IColony colony, ServerLevel level, BlockPos anchor, String canonicalKey, boolean requiresClaim) {
+        return scoreCandidate(colony, level, anchor, new Tuple<>(anchor, anchor), canonicalKey, requiresClaim);
+    }
+
+    /**
+     * Calcule un score de qualite urbanistique en 3 couronnes + espacement mur-a-mur (v1.5.1).
+     */
+    public static double scoreCandidate(
+            IColony colony,
+            ServerLevel level,
+            BlockPos anchor,
+            Tuple<BlockPos, BlockPos> footprintCorners,
+            String canonicalKey,
+            boolean requiresClaim
+    ) {
         ITownHall th = colony.getServerBuildingManager().getTownHall();
         if (th == null) {
             return 0.0;
         }
         BlockPos center = th.getPosition();
-        District district = districtFor(canonicalKey);
+        String k = canonicalKey != null ? canonicalKey.toLowerCase(Locale.ROOT) : "";
+        District district = districtFor(k);
         int baseAngle = ensureBaseAngle(colony, level);
         double score = 100.0;
 
-        // Penalite legere si claim requis (prefere rester dans le territoire deja claim quand c'est bon)
         if (requiresClaim) {
             score -= 18.0;
         }
 
-        // 1. Score distance radiale ideale du quartier
+        // 1. Score couronne radiale autour de l'Hotel de Ville
         double dist = Math.sqrt(center.distSqr(anchor));
+        boolean isWarehouse = k.contains("warehouse");
+        boolean isCivicHeart = district == District.CIVIC_LOGISTICS;
+
         if (dist < district.idealMinR()) {
-            score -= (district.idealMinR() - dist) * 1.4;
+            double underWeight = (district == District.AGRICULTURAL || district == District.EXTRACTION || district == District.MILITARY)
+                    ? 2.2 : 1.8;
+            score -= (district.idealMinR() - dist) * underWeight;
         } else if (dist > district.idealMaxR()) {
-            score -= (dist - district.idealMaxR()) * 0.9;
+            // Forte attraction au centre-ville pour l'Entrepot et le Coeur Civique
+            double overWeight = isWarehouse ? 2.8 : (isCivicHeart ? 2.0 : 0.9);
+            score -= (dist - district.idealMaxR()) * overWeight;
         } else {
-            score += 18.0;
+            score += isWarehouse ? 34.0 : (isCivicHeart ? 24.0 : 18.0);
+            if (isWarehouse) {
+                // Dans la couronne 12..28, privilegie la parcelle la plus centrale
+                score += Math.max(0.0, (28.0 - dist) * 0.8);
+            }
         }
 
         // 2. Score secteur angulaire du quartier
@@ -238,24 +432,23 @@ public final class ColonyDistricts {
             if (diff <= 32.0) {
                 score += 28.0 - (diff * 0.4);
             } else {
-                score -= (diff - 32.0) * 0.35;
+                score -= (diff - 32.0) * 0.38;
             }
         }
 
-        // 3. Proximite utile & ressources reelles
-        String k = canonicalKey.toLowerCase(Locale.ROOT);
+        // 3. Proximite utile en courbe "en cloche" (jamais collee a 0 bloc!) & ressources reelles
         if (k.contains("deliveryman") || k.contains("courier") || district == District.ARTISAN) {
             BlockPos wh = findPrimaryWarehouse(colony);
             if (wh != null) {
                 double dWh = Math.sqrt(wh.distSqr(anchor));
-                score += Math.max(-20.0, 35.0 - dWh * 0.85);
+                score += bellCurveScore(dWh, 14.0, 26.0, 32.0, 2.2, 0.95);
             }
         }
         if (district == District.DEFENSE_LOCAL) {
             BlockPos uncovered = findUncoveredBarycenter(colony);
             if (uncovered != null) {
                 double dUnc = Math.sqrt(uncovered.distSqr(anchor));
-                score += Math.max(-25.0, 50.0 - dUnc * 1.1);
+                score += bellCurveScore(dUnc, 12.0, 28.0, 44.0, 1.5, 1.05);
             }
         }
         if (k.contains("lumberjack") || k.contains("forester")) {
@@ -277,10 +470,110 @@ public final class ColonyDistricts {
             }
         }
 
+        // 4. Ancrage sur le premier batiment du meme quartier en cloche (16..30 blocs ideal)
+        if (district != District.DEFENSE_LOCAL && !isWarehouse) {
+            BlockPos sameDistrictAnchor = findFirstBuiltInDistrict(colony, district);
+            if (sameDistrictAnchor != null) {
+                double dAnchor = Math.sqrt(sameDistrictAnchor.distSqr(anchor));
+                score += bellCurveScore(dAnchor, 16.0, 30.0, 22.0, 1.8, 0.55);
+            }
+        }
+
+        // 5. Respiration mur-a-mur universelle (tous batiments, y compris L0 et Hotel de Ville)
+        int aMinX = Math.min(footprintCorners.getA().getX(), footprintCorners.getB().getX());
+        int aMaxX = Math.max(footprintCorners.getA().getX(), footprintCorners.getB().getX());
+        int aMinZ = Math.min(footprintCorners.getA().getZ(), footprintCorners.getB().getZ());
+        int aMaxZ = Math.max(footprintCorners.getA().getZ(), footprintCorners.getB().getZ());
+        boolean isFarmLike = k.contains("farm") || k.contains("plantation");
+
+        for (IBuilding other : colony.getServerBuildingManager().getBuildings().values()) {
+            if (other == null) continue;
+            int[] ob = resolveBuildingBox(other);
+            int gap = boxEdgeGap(aMinX, aMaxX, aMinZ, aMaxZ, ob[0], ob[1], ob[2], ob[3]);
+
+            String otherKey = other.getSchematicName() != null ? other.getSchematicName() : other.getClass().getSimpleName();
+            District otherDist = districtFor(otherKey);
+            boolean otherFarmLike = otherKey.toLowerCase(Locale.ROOT).contains("farm")
+                    || otherKey.toLowerCase(Locale.ROOT).contains("plantation");
+
+            int comfortGap = (isFarmLike || otherFarmLike) ? 14 : 10;
+            if (gap < comfortGap) {
+                score -= (comfortGap - gap) * 4.5;
+            }
+            // Marge supplementaire entre quartiers differents (evite les melanges visuels)
+            if (district != District.DEFENSE_LOCAL && otherDist != district
+                    && otherDist != District.DEFENSE_LOCAL && otherDist != District.CIVIC_LOGISTICS
+                    && !(other instanceof ITownHall) && gap < 16) {
+                score -= (16 - gap) * 1.4;
+            }
+        }
+
         return score;
     }
 
-    /** Compte les buches naturelles (BlockTags.LOGS) dans un rayon donne en echantillonnant la surface. */
+    /** Courbe de score en cloche : bonus max dans [minIdeal, maxIdeal], penalise trop pres ET trop loin. */
+    private static double bellCurveScore(double dist, double minIdeal, double maxIdeal,
+                                         double peakBonus, double tooClosePenalty, double tooFarPenalty) {
+        if (dist < minIdeal) {
+            return peakBonus * 0.4 - (minIdeal - dist) * tooClosePenalty;
+        }
+        if (dist <= maxIdeal) {
+            double mid = (minIdeal + maxIdeal) * 0.5;
+            double halfSpan = Math.max(1.0, (maxIdeal - minIdeal) * 0.5);
+            double norm = Math.abs(dist - mid) / halfSpan;
+            return peakBonus * (1.0 - 0.25 * norm);
+        }
+        return Math.max(-25.0, peakBonus * 0.75 - (dist - maxIdeal) * tooFarPenalty);
+    }
+
+    private static int[] resolveBuildingBox(IBuilding b) {
+        Tuple<BlockPos, BlockPos> corners = b.getCorners();
+        if (corners == null || corners.getA() == null || corners.getB() == null
+                || corners.getA().equals(BlockPos.ZERO) || corners.getB().equals(BlockPos.ZERO)) {
+            AbstractTileEntityColonyBuilding te = b.getTileEntity();
+            corners = te != null ? te.getSchematicCorners() : null;
+        }
+        if (corners != null && corners.getA() != null && corners.getB() != null
+                && !corners.getA().equals(BlockPos.ZERO) && !corners.getB().equals(BlockPos.ZERO)) {
+            return new int[]{
+                    Math.min(corners.getA().getX(), corners.getB().getX()),
+                    Math.max(corners.getA().getX(), corners.getB().getX()),
+                    Math.min(corners.getA().getZ(), corners.getB().getZ()),
+                    Math.max(corners.getA().getZ(), corners.getB().getZ())
+            };
+        }
+        BlockPos p = b.getPosition();
+        int half = b instanceof ITownHall ? 14 : 8;
+        return new int[]{p.getX() - half, p.getX() + half, p.getZ() - half, p.getZ() + half};
+    }
+
+    /** Distance mur-a-mur (en blocs, norme de Chebyshev) entre 2 rectangles XZ (0 si chevauchement). */
+    private static int boxEdgeGap(int aMinX, int aMaxX, int aMinZ, int aMaxZ,
+                                  int bMinX, int bMaxX, int bMinZ, int bMaxZ) {
+        int dx = Math.max(0, Math.max(aMinX - bMaxX, bMinX - aMaxX));
+        int dz = Math.max(0, Math.max(aMinZ - bMaxZ, bMinZ - aMaxZ));
+        return Math.max(dx, dz);
+    }
+
+    private static BlockPos findFirstBuiltInDistrict(IColony colony, District target) {
+        BlockPos best = null;
+        double bestDistToTh = Double.MAX_VALUE;
+        ITownHall th = colony.getServerBuildingManager().getTownHall();
+        BlockPos center = th != null ? th.getPosition() : BlockPos.ZERO;
+        for (IBuilding b : colony.getServerBuildingManager().getBuildings().values()) {
+            if (!ColonyFacade.isBuiltAndActive(b) || b instanceof ITownHall) continue;
+            String raw = b.getSchematicName() != null ? b.getSchematicName() : b.getClass().getSimpleName();
+            if (districtFor(raw) == target) {
+                double d = b.getPosition().distSqr(center);
+                if (d < bestDistToTh) {
+                    bestDistToTh = d;
+                    best = b.getPosition();
+                }
+            }
+        }
+        return best;
+    }
+
     public static int countLogsInRadius(ServerLevel level, BlockPos center, int radius, int step) {
         int count = 0;
         for (int dx = -radius; dx <= radius; dx += step) {
@@ -304,6 +597,37 @@ public final class ColonyDistricts {
         return count;
     }
 
+    /** Compte les buches naturelles dans une zone rectangulaire (utilise pour auditer la zone restreinte du Bucheron). */
+    public static int countLogsInBox(ServerLevel level, BlockPos c1, BlockPos c2, int step) {
+        if (level == null || c1 == null || c2 == null) {
+            return 0;
+        }
+        int minX = Math.min(c1.getX(), c2.getX());
+        int maxX = Math.max(c1.getX(), c2.getX());
+        int minZ = Math.min(c1.getZ(), c2.getZ());
+        int maxZ = Math.max(c1.getZ(), c2.getZ());
+        int minY = Math.max(level.getMinBuildHeight() + 1, Math.min(c1.getY(), c2.getY()) - 2);
+        int maxY = Math.min(level.getMaxBuildHeight() - 1, Math.max(c1.getY(), c2.getY()) + 8);
+        int count = 0;
+        int stride = Math.max(1, step);
+        for (int x = minX; x <= maxX; x += stride) {
+            for (int z = minZ; z <= maxZ; z += stride) {
+                BlockPos probe = new BlockPos(x, minY, z);
+                if (!level.isLoaded(probe)) continue;
+                for (int y = minY; y <= maxY; y++) {
+                    if (level.getBlockState(new BlockPos(x, y, z)).is(BlockTags.LOGS)) {
+                        count++;
+                        break;
+                    }
+                }
+                if (count >= 12) {
+                    return count;
+                }
+            }
+        }
+        return count;
+    }
+
     private static int countFlowersInRadius(ServerLevel level, BlockPos center, int radius) {
         int count = 0;
         for (int dx = -radius; dx <= radius; dx += 2) {
@@ -321,7 +645,6 @@ public final class ColonyDistricts {
         return count;
     }
 
-    /** Verifie la presence d'un plan d'eau contigu d'au moins minWaterBlocks blocs de surface. */
     public static boolean hasAdequateWaterBody(ServerLevel level, BlockPos center, int searchRadius, int minWaterBlocks) {
         BlockPos waterSeed = null;
         outer:
@@ -343,7 +666,6 @@ public final class ColonyDistricts {
             return false;
         }
 
-        // BFS 2D borne pour verifier que c'est un vrai lac/riviere (pas une flaque de 4 blocs)
         Queue<BlockPos> queue = new ArrayDeque<>();
         Set<Long> visited = new HashSet<>();
         queue.add(waterSeed);
@@ -389,7 +711,6 @@ public final class ColonyDistricts {
         return null;
     }
 
-    /** Barycentre des batiments batis non proteges par un garde (!isGuardBuildingNear()). */
     public static BlockPos findUncoveredBarycenter(IColony colony) {
         long sx = 0, sy = 0, sz = 0;
         int count = 0;
